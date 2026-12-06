@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -59,13 +60,19 @@ public final class Database implements AutoCloseable {
 
     /** Runs on the DB executor; the future fails with CompletionException(SQLException) on error. */
     public <T> CompletableFuture<T> supply(SqlFunction<Connection, T> work) {
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                return call(work);
-            } catch (SQLException e) {
-                throw new CompletionException(e);
-            }
-        }, executor);
+        try {
+            return CompletableFuture.supplyAsync(() -> {
+                try {
+                    return call(work);
+                } catch (SQLException e) {
+                    throw new CompletionException(e);
+                }
+            }, executor);
+        } catch (RejectedExecutionException e) {
+            // Executor already shut down (plugin disabling): fail the future instead of throwing at the caller,
+            // so callers' completion handlers (e.g. rate-limit slot release) still run.
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     /** Blocking variant for startup (migrations) and tests. Never call from the server main thread at runtime. */

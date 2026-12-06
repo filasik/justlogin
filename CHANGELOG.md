@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.7] - 2026-12-06
+
+### Fixed
+- **Rate-limit slots could leak after a database error**: when the database failed during `/changepassword`, `/unregister`, `/2fa disable`, 2FA code entry at login, `/login` or the `/email` commands, the attempt slot reserved by the rate limiter was not always released. Leaked slots also stopped the bucket from resetting, so after a few transient errors (e.g. a short MariaDB outage) the player's IP could stay rate-limited until the server restarted.
+- **Rate-limit slots could be released twice**: an error after the attempt was already counted (e.g. while saving the session after a correct password) released the slot a second time. That freed a slot held by another concurrent attempt from the same IP and weakened the atomic reservation added in 1.0.6.
+- A successful login no longer drops the per-account/IP bucket while other attempts for it are still in flight, and a bucket removed by periodic cleanup is never reused by a concurrent attempt.
+- **`/email recover` no longer burns the recovery code when the server is busy**: the code was consumed before the new password was hashed, so a full hashing queue ("server busy, try again") left the player without a valid code and waiting for the cooldown to request a new one. The new password is now hashed first and the code is consumed only right before the password is saved; the same code can be retried after a busy response.
+- Two simultaneous registrations of the same name now report "already registered" instead of failing with a database error.
+- Database calls made while the plugin is shutting down now fail cleanly instead of throwing at the caller.
+
+### Security
+- **`max-accounts-per-ip` could be bypassed by concurrent registrations**: the account count was checked before the Argon2 hash and the account inserted afterwards, so bots registering from one IP at the same moment could all pass the check. The count is now re-checked and the account inserted one registration at a time per IP; hashing still runs in parallel.
+- Internally, every rate-limited operation now holds a settle-once reservation (`LoginRateLimiter.reserve`): success, failure or release takes effect exactly once and the slot is always released when the operation completes.
+
+### Changed
+- Updated runtime libraries: `sqlite-jdbc` 3.54.1.0 (was 3.53.4.0), `gson` 2.15.0 (Velocity jar, was 2.13.2), `jspecify` 1.0.1.
+- Build tooling: `scripts/smoke-test.sh` now stops the test server when it does not start in time (previously it hung forever), and the startup timeout defaults to 300 s (`SMOKE_TIMEOUT`).
+
 ## [1.0.6] - 2026-11-24
 
 ### Security

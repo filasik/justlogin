@@ -46,7 +46,8 @@ trap 'rm -f "$FIFO"' EXIT
 SRV_PID=$!
 exec 3>"$FIFO"
 
-DEADLINE=$((SECONDS + 180))
+# Paper startup can exceed 3 minutes on a loaded machine (first world generation); override with SMOKE_TIMEOUT.
+DEADLINE=$((SECONDS + ${SMOKE_TIMEOUT:-300}))
 STARTED=0
 while (( SECONDS < DEADLINE )); do
   if ! kill -0 "$SRV_PID" 2>/dev/null; then
@@ -62,6 +63,17 @@ while (( SECONDS < DEADLINE )); do
 done
 
 exec 3>&-
+if (( STARTED == 0 )); then
+  # Timed out (or Gradle died): 'stop' was never sent, and closing stdin does not stop Paper, so stop it here
+  # instead of waiting forever. Gradle cancels runServer when its client exits; also stop the forked Paper JVM
+  # (the process holding the smoke server's log open) in case it outlives the client.
+  pkill -TERM -P "$SRV_PID" 2>/dev/null || true
+  kill "$SRV_PID" 2>/dev/null || true
+  SERVER_JVM="$(lsof -t "$PWD/paper/run/logs/latest.log" 2>/dev/null || true)"
+  if [[ -n "$SERVER_JVM" ]]; then
+    kill $SERVER_JVM 2>/dev/null || true
+  fi
+fi
 wait "$SRV_PID" || true
 
 LOG="$WORK_DIR/server.out"

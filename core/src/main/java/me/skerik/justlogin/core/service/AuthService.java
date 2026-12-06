@@ -122,6 +122,7 @@ public final class AuthService {
     private final LoginRateLimiter rateLimiter;
     private final Supplier<CoreSettings> settingsSupplier;
     private final LongSupplier clock;
+    private final KeyedSerializer registerLocks = new KeyedSerializer();
 
     public AuthService(
             AccountStore accounts,
@@ -244,10 +245,39 @@ public final class AuthService {
                 }).thenCompose(hashed -> {
                     long now = clock.getAsLong();
                     String storedIpHash = unknownIp ? null : ipHash;
-                    return accounts.createAccount(
-                            nameLower, username, gameUuid, null, hashed.hash(), hashed.algorithm(),
-                            null, false, now, storedIpHash
-                    ).thenCompose(created -> {
+                    boolean limitPerIp = s.maxAccountsPerIp() > 0 && !unknownIp;
+                    // The checks above ran before the (slow) Argon2 hash, so concurrent registrations from one IP could
+                    // all pass them. Re-check and insert one at a time per IP so max-accounts-per-ip cannot be exceeded.
+                    Supplier<CompletableFuture<Optional<Account>>> insert = () -> {
+                        CompletableFuture<Integer> recount = limitPerIp
+                                ? accounts.countByIpHash(ipHash)
+                                : CompletableFuture.completedFuture(0);
+                        return recount.thenCompose(count -> {
+                            if (limitPerIp && count >= s.maxAccountsPerIp()) {
+                                return CompletableFuture.completedFuture(Optional.<Account>empty());
+                            }
+                            return accounts.createAccount(
+                                    nameLower, username, gameUuid, null, hashed.hash(), hashed.algorithm(),
+                                    null, false, now, storedIpHash
+                            ).thenApply(Optional::of);
+                        });
+                    };
+                    CompletableFuture<Optional<Account>> inserted = limitPerIp
+                            ? registerLocks.run(ipHash, insert)
+                            : insert.get();
+                    // A concurrent registration of the same name may win the UNIQUE(name_lower) race: report
+                    // ALREADY_REGISTERED instead of a generic database error.
+                    return inserted.exceptionallyCompose(ex -> accounts.findByNameLower(nameLower)
+                            .thenCompose(winner -> winner.isPresent()
+                                    ? CompletableFuture.completedFuture(Optional.<Account>empty())
+                                    : CompletableFuture.<Optional<Account>>failedFuture(ex))
+                    ).thenCompose(createdOpt -> {
+                        if (createdOpt.isEmpty()) {
+                            return accounts.findByNameLower(nameLower).thenApply(byName -> new RegisterResult(
+                                    byName.isPresent() ? Status.ALREADY_REGISTERED : Status.TOO_MANY_ACCOUNTS_PER_IP,
+                                    null, null, 0));
+                        }
+                        Account created = createdOpt.get();
                         CompletableFuture<Void> sessionFuture = (s.sessionsEnabled() && !unknownIp)
                                 ? sessions.upsert(created.id(), ipHash, now + s.sessionDurationSeconds() * 1000L)
                                 : CompletableFuture.completedFuture(null);
@@ -281,10 +311,10 @@ public final class AuthService {
         String ipHash = hashIp(ip);
 
         // Threat model #6 & P0-4: reserve attempt in rate-limiter BEFORE password hashing
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, s);
-        if (!rl.allowed()) {
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, s);
+        if (!slot.allowed()) {
             clearChars(rawPassword);
-            return CompletableFuture.completedFuture(new LoginResult(Status.RATE_LIMITED, null, rl.retryAfterSeconds()));
+            return CompletableFuture.completedFuture(new LoginResult(Status.RATE_LIMITED, null, slot.retryAfterSeconds()));
         }
 
         char[] pwCopy = rawPassword.clone();
@@ -293,13 +323,13 @@ public final class AuthService {
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
                 clearChars(pwCopy);
-                rateLimiter.recordFailure(nameLower, ipHash, s);
+                slot.failure();
                 return CompletableFuture.completedFuture(new LoginResult(Status.NOT_REGISTERED, null, 0));
             }
             Account acc = found.get();
             if (!acc.hasPassword()) {
                 clearChars(pwCopy);
-                rateLimiter.recordFailure(nameLower, ipHash, s);
+                slot.failure();
                 return CompletableFuture.completedFuture(new LoginResult(Status.INVALID_CREDENTIALS, null, 0));
             }
             PasswordHasher hasher = new PasswordHasher(s);
@@ -313,7 +343,7 @@ public final class AuthService {
                 }
             }).thenCompose(outcome -> {
                 if (!outcome.valid()) {
-                    boolean lockedOut = rateLimiter.recordFailure(nameLower, ipHash, s);
+                    boolean lockedOut = slot.failure();
                     if (lockedOut) {
                         LoginRateLimiter.Decision post = rateLimiter.check(nameLower, ipHash, s);
                         if (!post.allowed()) {
@@ -323,7 +353,7 @@ public final class AuthService {
                     return CompletableFuture.completedFuture(new LoginResult(Status.INVALID_CREDENTIALS, null, 0));
                 }
 
-                rateLimiter.recordSuccess(nameLower, ipHash);
+                slot.success();
                 long now = clock.getAsLong();
                 // P1-1: updatePasswordHashOnly preserves force_password_change during transparent rehash
                 CompletableFuture<Void> rehashFuture = outcome.upgradedHash() != null
@@ -341,17 +371,16 @@ public final class AuthService {
                             .thenApply(v2 -> new LoginResult(Status.SUCCESS, acc, 0));
                 });
             }).exceptionally(ex -> {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 if (isBusy(ex)) {
                     return new LoginResult(Status.HASHING_BUSY, null, 2);
                 }
                 if (ex instanceof RuntimeException re) throw re;
                 throw new RuntimeException(ex);
             });
-        }).exceptionally(ex -> {
-            rateLimiter.releaseInFlight(nameLower, ipHash);
-            if (ex instanceof RuntimeException re) throw re;
-            throw new RuntimeException(ex);
+        }).whenComplete((r, ex) -> {
+            // Single release point: a no-op if the attempt was already settled as success/failure.
+            slot.release();
+            clearChars(pwCopy);
         });
     }
 
@@ -361,19 +390,17 @@ public final class AuthService {
         boolean unknownIp = IpHmac.isUnknownIp(ip);
         String ipHash = hashIp(ip);
 
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, s);
-        if (!rl.allowed()) {
-            return CompletableFuture.completedFuture(new LoginResult(Status.RATE_LIMITED, null, rl.retryAfterSeconds()));
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, s);
+        if (!slot.allowed()) {
+            return CompletableFuture.completedFuture(new LoginResult(Status.RATE_LIMITED, null, slot.retryAfterSeconds()));
         }
 
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(new LoginResult(Status.NOT_REGISTERED, null, 0));
             }
             Account acc = found.get();
             if (!acc.hasTotp() || acc.totpSecretEncrypted() == null) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(new LoginResult(Status.TOTP_NOT_ENABLED, acc, 0));
             }
 
@@ -381,7 +408,6 @@ public final class AuthService {
             try {
                 secret = AesGcmCrypto.decrypt(secrets.totpKey(), acc.totpSecretEncrypted());
             } catch (RuntimeException e) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(new LoginResult(Status.TOTP_DECRYPT_ERROR, acc, 0));
             }
             long now = clock.getAsLong();
@@ -392,10 +418,10 @@ public final class AuthService {
                 // P1-2: Atomically consume the matched TOTP step in DB so concurrent requests cannot replay it
                 return accounts.tryAdvanceTotpStep(acc.id(), tr.matchedStep(), now).thenCompose(advanced -> {
                     if (!advanced) {
-                        rateLimiter.recordFailure(nameLower, ipHash, s);
+                        slot.failure();
                         return CompletableFuture.completedFuture(new LoginResult(Status.INVALID_CODE, null, 0));
                     }
-                    rateLimiter.recordSuccess(nameLower, ipHash);
+                    slot.success();
                     if (acc.forcePasswordChange()) {
                         return CompletableFuture.completedFuture(new LoginResult(Status.NEEDS_PASSWORD_CHANGE, acc, 0));
                     }
@@ -409,13 +435,13 @@ public final class AuthService {
                     storedHash -> TotpService.matchesBackupCode(secrets.hmacKey(), codeOrBackup, storedHash))
                     .thenCompose(consumed -> {
                         if (!consumed) {
-                            rateLimiter.recordFailure(nameLower, ipHash, s);
+                            slot.failure();
                             LoginRateLimiter.Decision post = rateLimiter.check(nameLower, ipHash, s);
                             return CompletableFuture.completedFuture(post.allowed()
                                     ? new LoginResult(Status.INVALID_CODE, null, 0)
                                     : new LoginResult(Status.RATE_LIMITED, null, post.retryAfterSeconds()));
                         }
-                        rateLimiter.recordSuccess(nameLower, ipHash);
+                        slot.success();
                         return audit.record(now, nameLower, "TOTP_BACKUP_USED", nameLower, null).thenCompose(v -> {
                             if (acc.forcePasswordChange()) {
                                 return CompletableFuture.completedFuture(new LoginResult(Status.NEEDS_PASSWORD_CHANGE, acc, 0));
@@ -424,11 +450,7 @@ public final class AuthService {
                                     .thenApply(v2 -> new LoginResult(Status.SUCCESS, acc, 0));
                         });
                     });
-        }).exceptionally(ex -> {
-            rateLimiter.releaseInFlight(nameLower, ipHash);
-            if (ex instanceof RuntimeException re) throw re;
-            throw new RuntimeException(ex);
-        });
+        }).whenComplete((r, ex) -> slot.release());
     }
 
     public CompletableFuture<SimpleResult> changePassword(
@@ -442,18 +464,18 @@ public final class AuthService {
         String nameLower = UsernameValidator.normalizeLower(username);
         String ipHash = hashIp(ip);
 
-        if (!skipOldCheck) {
-            LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, s);
-            if (!rl.allowed()) {
-                clearChars(oldPassword);
-                clearChars(newPassword);
-                return CompletableFuture.completedFuture(SimpleResult.rateLimited(rl.retryAfterSeconds()));
-            }
+        LoginRateLimiter.Reservation slot = skipOldCheck
+                ? LoginRateLimiter.Reservation.unlimited()
+                : rateLimiter.reserve(nameLower, ipHash, s);
+        if (!slot.allowed()) {
+            clearChars(oldPassword);
+            clearChars(newPassword);
+            return CompletableFuture.completedFuture(SimpleResult.rateLimited(slot.retryAfterSeconds()));
         }
 
         PasswordPolicy.Violation violation = PasswordPolicy.validate(newPassword, username, s);
         if (violation != null) {
-            if (!skipOldCheck) rateLimiter.releaseInFlight(nameLower, ipHash);
+            slot.release();
             clearChars(oldPassword);
             clearChars(newPassword);
             return CompletableFuture.completedFuture(new SimpleResult(Status.PASSWORD_POLICY_VIOLATION, violation));
@@ -466,7 +488,6 @@ public final class AuthService {
 
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                if (!skipOldCheck) rateLimiter.releaseInFlight(nameLower, ipHash);
                 clearChars(oldCopy);
                 clearChars(newCopy);
                 return CompletableFuture.completedFuture(SimpleResult.of(Status.NOT_REGISTERED));
@@ -487,21 +508,24 @@ public final class AuthService {
                 }
             }).thenCompose(hashed -> {
                 if (hashed == null) {
-                    if (!skipOldCheck) rateLimiter.recordFailure(nameLower, ipHash, s);
+                    slot.failure();
                     return CompletableFuture.completedFuture(SimpleResult.of(Status.INVALID_CREDENTIALS));
                 }
-                if (!skipOldCheck) rateLimiter.recordSuccess(nameLower, ipHash);
+                slot.success();
                 long now = clock.getAsLong();
                 return accounts.updatePasswordAndClearForce(acc.id(), hashed.hash(), hashed.algorithm(), now)
                         .thenCompose(v -> sessions.invalidate(acc.id()))
                         .thenCompose(v -> audit.record(now, actor, skipOldCheck ? "ADMIN_CHANGE_PASSWORD" : "CHANGE_PASSWORD", nameLower, null))
                         .thenApply(v -> SimpleResult.ok());
             }).exceptionally(ex -> {
-                if (!skipOldCheck) rateLimiter.releaseInFlight(nameLower, ipHash);
                 if (isBusy(ex)) return SimpleResult.of(Status.HASHING_BUSY);
                 if (ex instanceof RuntimeException re) throw re;
                 throw new RuntimeException(ex);
             });
+        }).whenComplete((r, ex) -> {
+            slot.release();
+            clearChars(oldCopy);
+            clearChars(newCopy);
         });
     }
 
@@ -513,10 +537,10 @@ public final class AuthService {
         CoreSettings s = settingsSupplier.get();
         String nameLower = UsernameValidator.normalizeLower(username);
         String ipHash = hashIp(ip);
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, s);
-        if (!rl.allowed()) {
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, s);
+        if (!slot.allowed()) {
             clearChars(password);
-            return CompletableFuture.completedFuture(SimpleResult.rateLimited(rl.retryAfterSeconds()));
+            return CompletableFuture.completedFuture(SimpleResult.rateLimited(slot.retryAfterSeconds()));
         }
 
         char[] pwCopy = password.clone();
@@ -524,13 +548,11 @@ public final class AuthService {
 
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 clearChars(pwCopy);
                 return CompletableFuture.completedFuture(SimpleResult.of(Status.NOT_REGISTERED));
             }
             Account acc = found.get();
             if (!acc.hasPassword()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 clearChars(pwCopy);
                 return CompletableFuture.completedFuture(SimpleResult.of(Status.PREMIUM_CANNOT_UNREGISTER_WITHOUT_PASSWORD));
             }
@@ -543,20 +565,22 @@ public final class AuthService {
                 }
             }).thenCompose(ok -> {
                 if (!ok) {
-                    rateLimiter.recordFailure(nameLower, ipHash, s);
+                    slot.failure();
                     return CompletableFuture.completedFuture(SimpleResult.of(Status.INVALID_CREDENTIALS));
                 }
-                rateLimiter.recordSuccess(nameLower, ipHash);
+                slot.success();
                 long now = clock.getAsLong();
                 return accounts.deleteById(acc.id())
                         .thenCompose(d -> audit.record(now, actor, "UNREGISTER", nameLower, null))
                         .thenApply(v -> SimpleResult.ok());
             }).exceptionally(ex -> {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 if (isBusy(ex)) return SimpleResult.of(Status.HASHING_BUSY);
                 if (ex instanceof RuntimeException re) throw re;
                 throw new RuntimeException(ex);
             });
+        }).whenComplete((r, ex) -> {
+            slot.release();
+            clearChars(pwCopy);
         });
     }
 
@@ -626,26 +650,23 @@ public final class AuthService {
         CoreSettings s = settingsSupplier.get();
         String nameLower = UsernameValidator.normalizeLower(username);
         String ipHash = hashIp(ip);
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, s);
-        if (!rl.allowed()) {
-            return CompletableFuture.completedFuture(SimpleResult.rateLimited(rl.retryAfterSeconds()));
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, s);
+        if (!slot.allowed()) {
+            return CompletableFuture.completedFuture(SimpleResult.rateLimited(slot.retryAfterSeconds()));
         }
 
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(SimpleResult.of(Status.NOT_REGISTERED));
             }
             Account acc = found.get();
             if (!acc.hasTotp() || acc.totpSecretEncrypted() == null) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(SimpleResult.of(Status.TOTP_NOT_ENABLED));
             }
             final String secret;
             try {
                 secret = AesGcmCrypto.decrypt(secrets.totpKey(), acc.totpSecretEncrypted());
             } catch (RuntimeException e) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(SimpleResult.of(Status.TOTP_DECRYPT_ERROR));
             }
             long now = clock.getAsLong();
@@ -659,20 +680,16 @@ public final class AuthService {
 
             return verified.thenCompose(ok -> {
                 if (!ok) {
-                    rateLimiter.recordFailure(nameLower, ipHash, s);
+                    slot.failure();
                     return CompletableFuture.completedFuture(SimpleResult.of(Status.INVALID_CODE));
                 }
-                rateLimiter.recordSuccess(nameLower, ipHash);
+                slot.success();
                 return accounts.setTotpSecret(acc.id(), null, -1L, now)
                         .thenCompose(v -> backupCodes.replaceAll(acc.id(), List.of(), now))
                         .thenCompose(v -> audit.record(now, actor, "TOTP_DISABLE", nameLower, null))
                         .thenApply(v -> SimpleResult.ok());
             });
-        }).exceptionally(ex -> {
-            rateLimiter.releaseInFlight(nameLower, ipHash);
-            if (ex instanceof RuntimeException re) throw re;
-            throw new RuntimeException(ex);
-        });
+        }).whenComplete((r, ex) -> slot.release());
     }
 
     public CompletableFuture<SimpleResult> adminResetTotp(String username, String actor) {

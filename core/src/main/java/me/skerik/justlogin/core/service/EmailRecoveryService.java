@@ -152,10 +152,10 @@ public final class EmailRecoveryService {
         CoreSettings cs = coreSupplier.get();
         String nameLower = UsernameValidator.normalizeLower(username);
         String ipHash = IpHmac.hashIp(secrets.hmacKey(), ip);
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, cs);
-        if (!rl.allowed()) {
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, cs);
+        if (!slot.allowed()) {
             Arrays.fill(currentPassword, '\0');
-            return CompletableFuture.completedFuture(RecoveryResult.wait(Status.RATE_LIMITED, rl.retryAfterSeconds()));
+            return CompletableFuture.completedFuture(RecoveryResult.wait(Status.RATE_LIMITED, slot.retryAfterSeconds()));
         }
         char[] pwCopy = currentPassword.clone();
         Arrays.fill(currentPassword, '\0');
@@ -163,20 +163,17 @@ public final class EmailRecoveryService {
 
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 Arrays.fill(pwCopy, '\0');
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.NOT_REGISTERED));
             }
             Account acc = found.get();
             if (!acc.hasPassword()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 Arrays.fill(pwCopy, '\0');
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.NO_PASSWORD_SET));
             }
             long now = clock.getAsLong();
             Long until = cooldownUntil.get(acc.id());
             if (until != null && until > now) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 Arrays.fill(pwCopy, '\0');
                 return CompletableFuture.completedFuture(
                         RecoveryResult.wait(Status.COOLDOWN, Math.max(1L, (until - now + 999L) / 1000L)));
@@ -189,10 +186,10 @@ public final class EmailRecoveryService {
                 }
             }).thenCompose(validPw -> {
                 if (!validPw) {
-                    rateLimiter.recordFailure(nameLower, ipHash, cs);
+                    slot.failure();
                     return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_CREDENTIALS));
                 }
-                rateLimiter.recordSuccess(nameLower, ipHash);
+                slot.success();
                 String code = generateCode(8);
                 String codeHash = hashCode(acc.id(), "confirm:" + normalized + ":" + code);
                 long expiresAt = now + Math.max(60L, cfg.codeTtlSeconds()) * 1000L;
@@ -225,16 +222,12 @@ public final class EmailRecoveryService {
                             return RecoveryResult.of(Status.SEND_FAILED);
                         });
             }).exceptionally(ex -> {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
-                Throwable cur = ex;
-                while (cur != null) {
-                    if (cur instanceof HashingExecutor.HashingBusyException) {
-                        return RecoveryResult.of(Status.HASHING_BUSY);
-                    }
-                    cur = cur.getCause();
-                }
+                if (isBusy(ex)) return RecoveryResult.of(Status.HASHING_BUSY);
                 throw ex instanceof RuntimeException re ? re : new RuntimeException(ex);
             });
+        }).whenComplete((r, ex) -> {
+            slot.release();
+            Arrays.fill(pwCopy, '\0');
         });
     }
 
@@ -244,13 +237,12 @@ public final class EmailRecoveryService {
         CoreSettings cs = coreSupplier.get();
         String nameLower = UsernameValidator.normalizeLower(username);
         String ipHash = IpHmac.hashIp(secrets.hmacKey(), ip);
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, cs);
-        if (!rl.allowed()) {
-            return CompletableFuture.completedFuture(RecoveryResult.wait(Status.RATE_LIMITED, rl.retryAfterSeconds()));
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, cs);
+        if (!slot.allowed()) {
+            return CompletableFuture.completedFuture(RecoveryResult.wait(Status.RATE_LIMITED, slot.retryAfterSeconds()));
         }
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.NOT_REGISTERED));
             }
             Account acc = found.get();
@@ -258,29 +250,24 @@ public final class EmailRecoveryService {
             PendingEmailConfirmation pending = pendingConfirmations.get(acc.id());
             if (pending == null || pending.expiresAt() < now || rawCode == null || rawCode.isBlank()) {
                 if (pending != null && pending.expiresAt() < now) pendingConfirmations.remove(acc.id(), pending);
-                rateLimiter.recordFailure(nameLower, ipHash, cs);
+                slot.failure();
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
             }
             String actualHash = hashCode(acc.id(), "confirm:" + pending.email() + ":" + rawCode.trim().toUpperCase(Locale.ROOT));
             if (!MessageDigest.isEqual(
                     pending.codeHash().getBytes(StandardCharsets.UTF_8),
                     actualHash.getBytes(StandardCharsets.UTF_8))) {
-                rateLimiter.recordFailure(nameLower, ipHash, cs);
+                slot.failure();
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
             }
             if (!pendingConfirmations.remove(acc.id(), pending)) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
             }
-            rateLimiter.recordSuccess(nameLower, ipHash);
+            slot.success();
             return accounts.setEmail(acc.id(), pending.email(), now)
                     .thenCompose(v -> audit.record(now, actor, "EMAIL_SET", nameLower, maskEmail(pending.email())))
                     .thenApply(v -> RecoveryResult.of(Status.SUCCESS));
-        }).exceptionally(ex -> {
-            rateLimiter.releaseInFlight(nameLower, ipHash);
-            if (ex instanceof RuntimeException re) throw re;
-            throw new RuntimeException(ex);
-        });
+        }).whenComplete((r, ex) -> slot.release());
     }
 
     public CompletableFuture<RecoveryResult> clearEmail(String username, String actor) {
@@ -348,14 +335,14 @@ public final class EmailRecoveryService {
         CoreSettings cs = coreSupplier.get();
         String nameLower = UsernameValidator.normalizeLower(username);
         String ipHash = IpHmac.hashIp(secrets.hmacKey(), ip);
-        LoginRateLimiter.Decision rl = rateLimiter.tryAcquire(nameLower, ipHash, cs);
-        if (!rl.allowed()) {
+        LoginRateLimiter.Reservation slot = rateLimiter.reserve(nameLower, ipHash, cs);
+        if (!slot.allowed()) {
             Arrays.fill(newPassword, '\0');
-            return CompletableFuture.completedFuture(RecoveryResult.wait(Status.RATE_LIMITED, rl.retryAfterSeconds()));
+            return CompletableFuture.completedFuture(RecoveryResult.wait(Status.RATE_LIMITED, slot.retryAfterSeconds()));
         }
         PasswordPolicy.Violation violation = PasswordPolicy.validate(newPassword, username, cs);
         if (violation != null) {
-            rateLimiter.releaseInFlight(nameLower, ipHash);
+            slot.release();
             Arrays.fill(newPassword, '\0');
             return CompletableFuture.completedFuture(new RecoveryResult(Status.PASSWORD_POLICY_VIOLATION, violation, 0L));
         }
@@ -364,7 +351,6 @@ public final class EmailRecoveryService {
 
         return accounts.findByNameLower(nameLower).thenCompose(found -> {
             if (found.isEmpty()) {
-                rateLimiter.releaseInFlight(nameLower, ipHash);
                 Arrays.fill(pwCopy, '\0');
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.NOT_REGISTERED));
             }
@@ -372,7 +358,7 @@ public final class EmailRecoveryService {
             long now = clock.getAsLong();
             if (acc.recoveryCodeHash() == null || acc.recoveryExpiresAt() < now || rawCode == null || rawCode.isBlank()) {
                 Arrays.fill(pwCopy, '\0');
-                rateLimiter.recordFailure(nameLower, ipHash, cs);
+                slot.failure();
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
             }
             String actualHash = hashCode(acc.id(), rawCode.trim().toUpperCase(Locale.ROOT));
@@ -380,48 +366,53 @@ public final class EmailRecoveryService {
                     acc.recoveryCodeHash().getBytes(StandardCharsets.UTF_8),
                     actualHash.getBytes(StandardCharsets.UTF_8))) {
                 Arrays.fill(pwCopy, '\0');
-                rateLimiter.recordFailure(nameLower, ipHash, cs);
+                slot.failure();
                 return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
             }
-            // P1-2: Atomically consume the recovery code so concurrent requests cannot both succeed
-            return accounts.tryConsumeRecoveryCode(acc.id(), actualHash, now).thenCompose(consumed -> {
-                if (!consumed) {
+            // Hash the new password BEFORE consuming the code: if the hashing queue is full the player gets
+            // HASHING_BUSY and can retry with the same code instead of losing it. Argon2 only runs once the
+            // (cheap, constant-time) code check above has passed, so wrong codes never cost a hash.
+            CompletableFuture<String> hashed = hashing.submitForKey(ipHash, () -> {
+                try {
+                    return new PasswordHasher(cs).hash(pwCopy).hash();
+                } finally {
                     Arrays.fill(pwCopy, '\0');
-                    rateLimiter.recordFailure(nameLower, ipHash, cs);
-                    return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
                 }
-                CompletableFuture<String> hashed = hashing.submitForKey(ipHash, () -> {
-                    try {
-                        return new PasswordHasher(cs).hash(pwCopy).hash();
-                    } finally {
-                        Arrays.fill(pwCopy, '\0');
-                    }
-                });
-                return hashed.thenCompose(newHash -> accounts.updatePasswordAndClearForce(acc.id(), newHash, HashAlgorithm.ARGON2ID, now)
-                        .thenCompose(v2 -> sessions.invalidate(acc.id()))
-                        .thenCompose(v2 -> audit.record(now, username, "EMAIL_RECOVERY_USED", nameLower, null))
-                        .thenApply(v2 -> {
-                            rateLimiter.recordSuccess(nameLower, ipHash);
-                            cooldownUntil.remove(acc.id());
-                            return RecoveryResult.of(Status.SUCCESS);
-                        }))
-                        .exceptionally(ex -> {
-                            rateLimiter.releaseInFlight(nameLower, ipHash);
-                            Throwable cur = ex;
-                            while (cur != null) {
-                                if (cur instanceof HashingExecutor.HashingBusyException) {
-                                    return RecoveryResult.of(Status.HASHING_BUSY);
-                                }
-                                cur = cur.getCause();
-                            }
-                            throw ex instanceof RuntimeException re ? re : new RuntimeException(ex);
-                        });
             });
-        }).exceptionally(ex -> {
-            rateLimiter.releaseInFlight(nameLower, ipHash);
-            if (ex instanceof RuntimeException re) throw re;
-            throw new RuntimeException(ex);
+            return hashed.thenCompose(newHash -> {
+                long consumeAt = clock.getAsLong();
+                // P1-2: Atomically consume the recovery code so concurrent requests cannot both succeed
+                return accounts.tryConsumeRecoveryCode(acc.id(), actualHash, consumeAt).thenCompose(consumed -> {
+                    if (!consumed) {
+                        slot.failure();
+                        return CompletableFuture.completedFuture(RecoveryResult.of(Status.INVALID_OR_EXPIRED_CODE));
+                    }
+                    return accounts.updatePasswordAndClearForce(acc.id(), newHash, HashAlgorithm.ARGON2ID, consumeAt)
+                            .thenCompose(v2 -> sessions.invalidate(acc.id()))
+                            .thenCompose(v2 -> audit.record(consumeAt, username, "EMAIL_RECOVERY_USED", nameLower, null))
+                            .thenApply(v2 -> {
+                                slot.success();
+                                cooldownUntil.remove(acc.id());
+                                return RecoveryResult.of(Status.SUCCESS);
+                            });
+                });
+            }).exceptionally(ex -> {
+                if (isBusy(ex)) return RecoveryResult.of(Status.HASHING_BUSY);
+                throw ex instanceof RuntimeException re ? re : new RuntimeException(ex);
+            });
+        }).whenComplete((r, ex) -> {
+            slot.release();
+            Arrays.fill(pwCopy, '\0');
         });
+    }
+
+    private static boolean isBusy(Throwable ex) {
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof HashingExecutor.HashingBusyException) return true;
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private String hashCode(long accountId, String code) {
