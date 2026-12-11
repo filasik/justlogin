@@ -37,14 +37,30 @@ public final class MojangSessionClient {
             @Nullable UUID uuid,
             @Nullable String name,
             @Nullable String texturesValue,
-            @Nullable String texturesSignature
+            @Nullable String texturesSignature,
+            int httpStatus
     ) {
+        public HasJoinedResult(
+                Status status,
+                @Nullable UUID uuid,
+                @Nullable String name,
+                @Nullable String texturesValue,
+                @Nullable String texturesSignature
+        ) {
+            this(status, uuid, name, texturesValue, texturesSignature, -1);
+        }
+
         public static HasJoinedResult notAuthenticated() {
-            return new HasJoinedResult(Status.NOT_AUTHENTICATED, null, null, null, null);
+            return new HasJoinedResult(Status.NOT_AUTHENTICATED, null, null, null, null, -1);
         }
 
         public static HasJoinedResult unavailable() {
-            return new HasJoinedResult(Status.UNAVAILABLE, null, null, null, null);
+            return new HasJoinedResult(Status.UNAVAILABLE, null, null, null, null, -1);
+        }
+
+        /** Same result, remembering the HTTP status Mojang answered with (-1: no response). */
+        public HasJoinedResult withHttpStatus(int httpStatus) {
+            return new HasJoinedResult(status, uuid, name, texturesValue, texturesSignature, httpStatus);
         }
     }
 
@@ -92,8 +108,13 @@ public final class MojangSessionClient {
                 .GET()
                 .build();
 
-        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString()).thenApply(resp -> {
-            int code = resp.statusCode();
+        return http.sendAsync(req, HttpResponse.BodyHandlers.ofString()).thenApply(resp ->
+                parseResponse(resp.statusCode(), resp.body()).withHttpStatus(resp.statusCode()))
+                .exceptionally(ex -> HasJoinedResult.unavailable());
+    }
+
+    private static HasJoinedResult parseResponse(int code, String body) {
+        {
             if (code == 204 || code == 404) {
                 return HasJoinedResult.notAuthenticated();
             }
@@ -101,7 +122,7 @@ public final class MojangSessionClient {
                 return HasJoinedResult.unavailable();
             }
             try {
-                JsonObject obj = JsonParser.parseString(resp.body()).getAsJsonObject();
+                JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
                 if (!obj.has("id") || !obj.has("name")) {
                     return HasJoinedResult.unavailable();
                 }
@@ -128,6 +149,6 @@ public final class MojangSessionClient {
             } catch (Exception e) {
                 return HasJoinedResult.unavailable();
             }
-        }).exceptionally(ex -> HasJoinedResult.unavailable());
+        }
     }
 }

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.11] - 2026-12-11
+
+### Changed
+- Failed standalone premium verification now logs why: the HTTP status returned by Mojang's `hasJoined` and, for "no matching join", the likely causes (a client whose login handshake was translated by a protocol translator such as ViaVersion, a name mismatch, or a different client IP with `premium.prevent-proxy-connections`).
+
 ## [1.0.10] - 2026-12-11
 
 ### Fixed

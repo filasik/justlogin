@@ -462,11 +462,20 @@ public final class StandalonePremiumManager {
                 ChannelHandlerContext ctx, MojangSessionClient.@Nullable HasJoinedResult res, @Nullable Throwable ex) {
             if (!channel.isActive() || stage != Stage.AUTHENTICATING_MOJANG || bridge == null) return;
             if (ex != null || res == null || res.status() == MojangSessionClient.Status.UNAVAILABLE) {
+                log(java.util.logging.Level.INFO, "Mojang hasJoined for " + helloUsername + " failed: "
+                        + (ex != null ? ex.getClass().getSimpleName()
+                        : "unavailable (HTTP " + (res == null ? "none" : res.httpStatus()) + ")"));
                 failClosed(ctx, "premium.auth-servers-unavailable");
                 return;
             }
             if (res.status() != MojangSessionClient.Status.VERIFIED
                     || res.uuid() == null || res.name() == null) {
+                log(java.util.logging.Level.INFO, "Mojang hasJoined for " + helloUsername + " answered HTTP "
+                        + res.httpStatus() + ": the session server has no matching join for this connection. "
+                        + "The client registered a different server id than the one this server computed "
+                        + "(typical when a protocol translator such as ViaVersion changes the login handshake for a "
+                        + "client of another version), the account name does not match, or the client IP differs "
+                        + "(premium.prevent-proxy-connections).");
                 failClosed(ctx, "premium.verification-failed");
                 return;
             }
