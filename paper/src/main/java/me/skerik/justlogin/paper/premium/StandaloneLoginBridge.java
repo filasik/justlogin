@@ -214,27 +214,37 @@ public final class StandaloneLoginBridge implements LoginBridge {
 
     private static void diagnose(Logger logger) {
         try {
-            for (String cp : System.getProperty("java.class.path", "").split(java.io.File.pathSeparator)) {
-                logger.warning("DIAG cp " + cp);
-                java.io.File f = new java.io.File(cp);
-                if (!f.isFile()) continue;
-                try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(f)) {
-                    var en = zip.entries();
-                    while (en.hasMoreElements()) {
-                        String n = en.nextElement().getName();
-                        if (n.contains("HelloPacket") || n.contains("LoginDisconnect")) logger.warning("DIAG hit " + cp + " :: " + n);
-                    }
-                }
-            }
-            for (String c : new String[]{"net.minecraft.server.network.ServerLoginPacketListenerImpl"}) {
+            for (String c : new String[]{"net.minecraft.server.network.ServerLoginPacketListenerImpl",
+                    "net.minecraft.util.crypto.SessionKeyExchange", "net.minecraft.util.crypto.SessionKeys",
+                    "net.minecraft.network.protocol.login.ServerboundKeyPacket",
+                    "net.minecraft.network.protocol.login.ServerboundHelloPacket",
+                    "net.minecraft.network.Connection"}) {
                 Class<?> k = Class.forName(c);
-                logger.warning("DIAG loader " + k.getClassLoader() + " src " + k.getProtectionDomain().getCodeSource());
+                logger.warning("DIAG class " + c);
+                for (var m : k.getDeclaredConstructors()) logger.warning("DIAG ctor " + m);
                 for (var m : k.getDeclaredMethods()) {
-                    for (var pt : m.getParameterTypes()) if (pt.getName().contains("Hello")) logger.warning("DIAG param " + m + " " + pt.getName());
+                    if (c.endsWith("Connection") && !m.getName().toLowerCase().contains("encrypt") && !m.getName().toLowerCase().contains("key")) continue;
+                    logger.warning("DIAG method " + m);
                 }
-                for (var f : k.getDeclaredFields()) logger.warning("DIAG field " + f.getType().getName() + " " + f.getName());
+                for (var f : k.getDeclaredFields()) if (!c.endsWith("ListenerImpl")) logger.warning("DIAG fld " + f);
             }
-            logger.warning("DIAG loader of plugin " + StandaloneLoginBridge.class.getClassLoader());
+            java.util.Set<String> seen = new java.util.TreeSet<>();
+            var src = Class.forName("net.minecraft.network.Connection").getProtectionDomain().getCodeSource();
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(java.nio.file.Path.of(src.getLocation().toURI()).toFile())) {
+                var en = zip.entries();
+                while (en.hasMoreElements()) {
+                    String n = en.nextElement().getName();
+                    if (n.startsWith("net/minecraft/util/crypto/")) logger.warning("DIAG entry " + n);
+                }
+            }
+            for (String cand : new String[]{"net.minecraft.network.protocol.login.ClientboundHelloPacket",
+                    "net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket",
+                    "net.minecraft.network.protocol.login.ClientboundLoginFinishedPacket"}) {
+                try { Class.forName(cand); logger.warning("DIAG found " + cand); }
+                catch (Throwable e) { logger.warning("DIAG missing " + cand); }
+            }
+            Class<?> k = Class.forName("net.minecraft.server.network.ServerLoginPacketListenerImpl");
+            for (var m : k.getDeclaredMethods()) logger.warning("DIAG lmethod " + m.getName() + " " + java.util.Arrays.toString(m.getParameterTypes()));
         } catch (Throwable e) {
             logger.warning("DIAG failed " + e);
         }
