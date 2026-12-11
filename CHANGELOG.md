@@ -7,14 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.9] - 2026-12-11
+
+### Added
+- **Standalone `/premium` (Mojang session login without a proxy) on Minecraft 26.4+**: Minecraft 26.4 replaced the RSA login handshake with an X25519 session key exchange (signed key packet, `ApplyOptions` / `OptionsApplied` acknowledgement before stream encryption starts). JustLogin now speaks the new handshake with the server's own `SessionKeyExchange`, verifies the client's integrity signature, runs the same fail-closed Mojang `hasJoined` check using the new session digest, enables encryption only after the client's acknowledgement, and then hands the verified login to the normal flow. The legacy RSA handshake is kept for `1.21.7–26.3`; the correct variant is detected from the running server.
+
+### Changed
+- Removed the "standalone hook unavailable on 26.4" limitation added in 1.0.8.
+
 ## [1.0.8] - 2026-12-11
 
 ### Added
 - **Minecraft / Paper 26.4 support**: the plugin starts and runs on Paper 26.4 (Dialog login, passwords, 2FA, sessions, proxy modes). Supported range is now Paper `1.21.7–26.4`; the Modrinth listing adds 26.3 and 26.4.
 
-### Known limitations
-- On Minecraft 26.4+ the standalone `/premium` hook (premium login without a proxy) is unavailable: Mojang replaced the login encryption handshake and the hook is not ported yet. JustLogin logs a clear message and falls back to password mode; premium login still works through the Velocity/BungeeCord companion.
-- At startup JustLogin now checks once that the 2FA QR map display works on the running server build and logs a warning if it does not (`/2fa setup` then shows the secret for manual entry), instead of failing silently on the first `/2fa setup`.
 
 ### Changed
 - Build tooling: the smoke test runs on Paper 26.4 and also fails when the 2FA QR map packets cannot be resolved.

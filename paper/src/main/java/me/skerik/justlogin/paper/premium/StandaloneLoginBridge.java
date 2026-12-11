@@ -26,7 +26,7 @@ import org.jspecify.annotations.Nullable;
  */
 public final class StandaloneLoginBridge implements LoginBridge {
 
-    private final KeyPair keyPair;
+    private final @Nullable KeyPair keyPair;
     private final byte[] publicKeyEncoded;
 
     private final Method addChannelListener;
@@ -53,9 +53,10 @@ public final class StandaloneLoginBridge implements LoginBridge {
 
     private final @Nullable Constructor<?> disconnectPacketCtor;
     private final @Nullable Method adventureAsVanilla;
+    private final @Nullable Modern modern;
 
     private StandaloneLoginBridge(
-            KeyPair keyPair,
+            @Nullable KeyPair keyPair,
             Method addChannelListener,
             Method removeChannelListener,
             Class<?> listenerInterface,
@@ -74,10 +75,11 @@ public final class StandaloneLoginBridge implements LoginBridge {
             Field loginConnListenerField,
             Field loginListenerConnectionField,
             @Nullable Constructor<?> disconnectPacketCtor,
-            @Nullable Method adventureAsVanilla
+            @Nullable Method adventureAsVanilla,
+            @Nullable Modern modern
     ) {
         this.keyPair = keyPair;
-        this.publicKeyEncoded = keyPair.getPublic().getEncoded();
+        this.publicKeyEncoded = keyPair == null ? new byte[0] : keyPair.getPublic().getEncoded();
         this.addChannelListener = addChannelListener;
         this.removeChannelListener = removeChannelListener;
         this.listenerInterface = listenerInterface;
@@ -97,6 +99,7 @@ public final class StandaloneLoginBridge implements LoginBridge {
         this.loginListenerConnectionField = loginListenerConnectionField;
         this.disconnectPacketCtor = disconnectPacketCtor;
         this.adventureAsVanilla = adventureAsVanilla;
+        this.modern = modern;
     }
 
     public static @Nullable StandaloneLoginBridge tryCreate(Logger logger) {
@@ -115,17 +118,9 @@ public final class StandaloneLoginBridge implements LoginBridge {
             try {
                 clientHelloClass = nms("net.minecraft.network.protocol.login.ClientboundHelloPacket");
             } catch (ClassNotFoundException e) {
-                // Minecraft 26.4 replaced the RSA hello/key exchange with a new session key exchange
-                // (ClientboundKeyPacket, SessionKeyExchange). The hook is not ported yet; stay fail-closed.
-                try {
-                    nms("net.minecraft.network.protocol.login.ClientboundKeyPacket");
-                    logger.warning("Standalone premium login hook is not supported on Minecraft 26.4+ yet "
-                            + "(the login encryption protocol changed). /premium stays unavailable; "
-                            + "use a Velocity/BungeeCord proxy for premium login or password mode.");
-                    return null;
-                } catch (ClassNotFoundException ignored) {
-                    throw e;
-                }
+                // Minecraft 26.4+ replaced the RSA hello/key exchange with the X25519 session key exchange.
+                return createModern(logger, helloClass, helloName, helloUuid, helloCtor,
+                        addListener, removeListener, listenerIface);
             }
             Constructor<?> clientHelloCtor;
             boolean takesShouldAuth;
@@ -185,7 +180,8 @@ public final class StandaloneLoginBridge implements LoginBridge {
                     loginConnListener,
                     loginListenerConn,
                     disconnectCtor,
-                    asVanilla
+                    asVanilla,
+                    null
             );
         } catch (Throwable t) {
             logger.warning("Standalone Netty premium hook could not initialize on this server build ("
@@ -224,6 +220,200 @@ public final class StandaloneLoginBridge implements LoginBridge {
             }
             throw first;
         }
+    }
+
+    private static @Nullable StandaloneLoginBridge createModern(
+            Logger logger, Class<?> helloClass, Method helloName, Method helloUuid, Constructor<?> helloCtor,
+            Method addListener, Method removeListener, Class<?> listenerIface) throws Exception {
+        Class<?> keyExchangeClass = nms("net.minecraft.util.crypto.SessionKeyExchange");
+        Class<?> factoryClass = nms("net.minecraft.util.crypto.SessionKeyExchange$ServerSideFactory");
+        Class<?> sideClass = nms("net.minecraft.util.crypto.SessionKeyExchange$Side");
+        Class<?> commonInfoClass = nms("net.minecraft.util.crypto.SessionCommonInfo");
+        Class<?> peerInfoClass = nms("net.minecraft.util.crypto.PublicPeerInfo");
+        Class<?> keysClass = nms("net.minecraft.util.crypto.SessionKeys");
+        Class<?> ivGenClass = nms("net.minecraft.util.crypto.StreamCryptoUtils$IVGenerator");
+        Class<?> ivPairClass = nms("net.minecraft.util.crypto.StreamCryptoUtils$IVPair");
+        Class<?> clientKeyPacket = nms("net.minecraft.network.protocol.login.ClientboundKeyPacket");
+        Class<?> serverKeyPacket = nms("net.minecraft.network.protocol.login.ServerboundKeyPacket");
+        Class<?> applyOptions = nms("net.minecraft.network.protocol.login.ClientboundApplyOptionsPacket");
+        Class<?> optionsApplied = nms("net.minecraft.network.protocol.login.ServerboundOptionsAppliedPacket");
+        Class<?> connClass = nms("net.minecraft.network.Connection");
+        Class<?> paperLoginConnClass = nms("io.papermc.paper.connection.PaperPlayerLoginConnection");
+        Class<?> serverLoginListenerClass = nms("net.minecraft.server.network.ServerLoginPacketListenerImpl");
+
+        Object factory = factoryClass.getConstructor(java.security.SecureRandom.class, long.class)
+                .newInstance(new java.security.SecureRandom(), 0L);
+        Object worldVersion = nms("net.minecraft.SharedConstants").getMethod("getCurrentVersion").invoke(null);
+        int protocolVersion = (Integer) nms("net.minecraft.WorldVersion").getMethod("protocolVersion").invoke(worldVersion);
+
+        Modern m = new Modern(
+                factory,
+                factoryClass.getMethod("createServerSide", io.netty.channel.ChannelId.class, String.class, int.class, boolean.class),
+                protocolVersion,
+                keyExchangeClass.getMethod("commonInfo"),
+                keyExchangeClass.getMethod("publicKey"),
+                keyExchangeClass.getMethod("createSessionKeys", peerInfoClass),
+                commonInfoClass.getMethod("salt"),
+                commonInfoClass.getMethod("authenticationRequested"),
+                peerInfoClass.getConstructor(java.security.PublicKey.class, String.class),
+                keysClass.getMethod("computeIntegrityDigest"),
+                keysClass.getMethod("computeKeysAuthenticationDigest"),
+                keysClass.getMethod("inboundStreamKey", sideClass),
+                keysClass.getMethod("outboundStreamKey", sideClass),
+                keyExchangeClass.getField("DEFAULT_SERVER_SIDE").get(null),
+                ivGenClass.getConstructor(byte[].class),
+                ivGenClass.getMethod("generatePair"),
+                ivPairClass.getMethod("clientToServer"),
+                ivPairClass.getMethod("serverToClient"),
+                clientKeyPacket.getConstructor(long.class, String.class, java.security.PublicKey.class, boolean.class),
+                serverKeyPacket,
+                serverKeyPacket.getMethod("clientKey"),
+                serverKeyPacket.getMethod("signature"),
+                applyOptions.getConstructor(byte.class),
+                optionsApplied,
+                connClass,
+                connClass.getMethod("setEncryptionKey", SecretKey.class,
+                        javax.crypto.spec.IvParameterSpec.class, SecretKey.class, javax.crypto.spec.IvParameterSpec.class));
+
+        Field connChannel = findFieldByType(connClass, Channel.class);
+        Field loginConnListener = findFieldByType(paperLoginConnClass, serverLoginListenerClass);
+        Field loginListenerConn = findFieldByType(serverLoginListenerClass, connClass);
+
+        Constructor<?> disconnectCtor = null;
+        Method asVanilla = null;
+        try {
+            Class<?> nmsComp = nms("net.minecraft.network.chat.Component");
+            Class<?> discClass = nms("net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket");
+            Class<?> advClass = Class.forName("io.papermc.paper.adventure.PaperAdventure");
+            disconnectCtor = discClass.getConstructor(nmsComp);
+            asVanilla = advClass.getMethod("asVanilla", Component.class);
+        } catch (Throwable ignored) {
+            disconnectCtor = null;
+            asVanilla = null;
+        }
+
+        return new StandaloneLoginBridge(
+                null, addListener, removeListener, listenerIface,
+                helloClass, helloName, helloUuid, helloCtor,
+                null, false, serverKeyPacket, null, null,
+                connClass, m.setEncryptionKey(), connChannel, loginConnListener, loginListenerConn,
+                disconnectCtor, asVanilla, m);
+    }
+
+    /** Reflection handles for the Minecraft 26.4+ session key handshake. */
+    private record Modern(
+            Object factory,
+            Method createServerSide,
+            int protocolVersion,
+            Method commonInfo,
+            Method publicKey,
+            Method createSessionKeys,
+            Method salt,
+            Method authenticationRequested,
+            Constructor<?> peerInfoCtor,
+            Method integrityDigest,
+            Method authDigest,
+            Method inboundKey,
+            Method outboundKey,
+            Object serverSide,
+            Constructor<?> ivGenCtor,
+            Method ivGeneratePair,
+            Method clientToServer,
+            Method serverToClient,
+            Constructor<?> keyPacketCtor,
+            Class<?> serverboundKeyClass,
+            Method clientKey,
+            Method signature,
+            Constructor<?> applyOptionsCtor,
+            Class<?> optionsAppliedClass,
+            Class<?> connectionClass,
+            Method setEncryptionKey
+    ) {
+    }
+
+    private final class ModernKeyExchange implements KeyExchange {
+        private final Modern m;
+        private final String username;
+        private final Object exchange;
+        private Object keys;
+        private Object ivPair;
+
+        ModernKeyExchange(Modern m, Channel channel, String username) throws Exception {
+            this.m = m;
+            this.username = username;
+            synchronized (m.factory()) {
+                this.exchange = m.createServerSide().invoke(
+                        m.factory(), channel.id(), "server", m.protocolVersion(), true);
+            }
+        }
+
+        @Override
+        public Object requestPacket() throws Exception {
+            Object common = m.commonInfo().invoke(exchange);
+            long salt = (Long) m.salt().invoke(common);
+            boolean auth = (Boolean) m.authenticationRequested().invoke(common);
+            return m.keyPacketCtor().newInstance(salt, "server", m.publicKey().invoke(exchange), auth);
+        }
+
+        @Override
+        public boolean isKeyPacket(Object msg) {
+            return m.serverboundKeyClass().isInstance(msg);
+        }
+
+        @Override
+        public boolean acceptKeyPacket(Object msg) {
+            try {
+                java.security.PublicKey clientKey = (java.security.PublicKey) m.clientKey().invoke(msg);
+                byte[] signature = (byte[]) m.signature().invoke(msg);
+                Object peer = m.peerInfoCtor().newInstance(clientKey, username);
+                Object sessionKeys = m.createSessionKeys().invoke(exchange, peer);
+                byte[] digest = (byte[]) m.integrityDigest().invoke(sessionKeys);
+                if (signature == null || !java.security.MessageDigest.isEqual(digest, signature)) {
+                    return false;
+                }
+                Object generator = m.ivGenCtor().newInstance((Object) digest);
+                this.ivPair = m.ivGeneratePair().invoke(generator);
+                this.keys = sessionKeys;
+                return true;
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+
+        @Override
+        public String serverId() {
+            try {
+                return (String) m.authDigest().invoke(keys);
+            } catch (Exception e) {
+                throw new IllegalStateException("Session key digest unavailable", e);
+            }
+        }
+
+        @Override
+        public Object applyEncryptionPacket() throws Exception {
+            return m.applyOptionsCtor().newInstance((byte) 1);
+        }
+
+        @Override
+        public boolean isOptionsAppliedPacket(Object msg) {
+            return m.optionsAppliedClass().isInstance(msg);
+        }
+
+        @Override
+        public void enableEncryption(Channel channel) throws Exception {
+            Object packetHandler = channel.pipeline().get("packet_handler");
+            if (packetHandler == null || !m.connectionClass().isInstance(packetHandler) || keys == null) {
+                throw new IllegalStateException("Missing net.minecraft.network.Connection packet_handler on channel");
+            }
+            m.setEncryptionKey().invoke(packetHandler,
+                    m.inboundKey().invoke(keys, m.serverSide()), m.clientToServer().invoke(ivPair),
+                    m.outboundKey().invoke(keys, m.serverSide()), m.serverToClient().invoke(ivPair));
+        }
+    }
+
+    @Override
+    public @Nullable KeyExchange newKeyExchange(Channel channel, String username) throws Exception {
+        return modern == null ? null : new ModernKeyExchange(modern, channel, username);
     }
 
     private static KeyPair resolveServerKeyPair() throws Exception {
@@ -337,6 +527,7 @@ public final class StandaloneLoginBridge implements LoginBridge {
     public @Nullable SecretKey decryptVerifiedKeyPacket(Object msg, byte[] expectedChallenge) {
         if (!keyPacketClass.isInstance(msg)) return null;
         try {
+            if (keyPair == null || keyChallengeValidMethod == null || keySecretMethod == null) return null;
             PrivateKey priv = keyPair.getPrivate();
             Boolean valid = (Boolean) keyChallengeValidMethod.invoke(msg, expectedChallenge, priv);
             if (!Boolean.TRUE.equals(valid)) {

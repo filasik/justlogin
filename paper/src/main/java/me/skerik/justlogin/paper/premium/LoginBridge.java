@@ -40,4 +40,34 @@ public interface LoginBridge {
     @Nullable Channel extractChannel(AsyncPlayerPreLoginEvent event);
 
     void sendDisconnect(ChannelHandlerContext ctx, Component message);
+
+    /**
+     * Session key handshake used by Minecraft 26.4+ (X25519 key exchange, signed with an integrity digest, encryption
+     * switched on only after an explicit options-applied acknowledgement). One instance per connection.
+     */
+    interface KeyExchange {
+        /** The clientbound key packet that starts the handshake. */
+        Object requestPacket() throws Exception;
+
+        boolean isKeyPacket(Object msg);
+
+        /** Verifies the client's key packet (key agreement + integrity signature); {@code false} means tampering. */
+        boolean acceptKeyPacket(Object msg);
+
+        /** The server id string that the client registered with Mojang for this handshake ({@code hasJoined}). */
+        String serverId();
+
+        /** Packet that tells the client to switch stream encryption on. */
+        Object applyEncryptionPacket() throws Exception;
+
+        boolean isOptionsAppliedPacket(Object msg);
+
+        /** Installs the negotiated stream ciphers on the connection. */
+        void enableEncryption(Channel channel) throws Exception;
+    }
+
+    /** Starts the 26.4+ handshake for a connection; {@code null} on bridges that use the legacy RSA handshake. */
+    default @Nullable KeyExchange newKeyExchange(Channel channel, String username) throws Exception {
+        return null;
+    }
 }

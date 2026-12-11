@@ -65,6 +65,31 @@ class StandalonePremiumManagerTest {
     private record FakeDisconnect(Component reason) {
     }
 
+    private record FakeSessionKeyRequest(String serverId) {
+    }
+
+    private record FakeSessionKeyResponse(boolean valid) {
+    }
+
+    private record FakeApplyEncryption() {
+    }
+
+    private record FakeOptionsApplied() {
+    }
+
+    private static final class FakeKeyExchange implements LoginBridge.KeyExchange {
+        final AtomicBoolean encrypted = new AtomicBoolean();
+        final String serverId = "serverid-for-has-joined";
+
+        @Override public Object requestPacket() { return new FakeSessionKeyRequest("server"); }
+        @Override public boolean isKeyPacket(Object msg) { return msg instanceof FakeSessionKeyResponse; }
+        @Override public boolean acceptKeyPacket(Object msg) { return ((FakeSessionKeyResponse) msg).valid(); }
+        @Override public String serverId() { return serverId; }
+        @Override public Object applyEncryptionPacket() { return new FakeApplyEncryption(); }
+        @Override public boolean isOptionsAppliedPacket(Object msg) { return msg instanceof FakeOptionsApplied; }
+        @Override public void enableEncryption(Channel channel) { encrypted.set(true); }
+    }
+
     private static final class InlineScheduler implements Scheduler {
         @Override public void runGlobal(Runnable task) { task.run(); }
         @Override public void runForEntity(Entity entity, Runnable task, @Nullable Runnable retired) { task.run(); }
@@ -81,6 +106,8 @@ class StandalonePremiumManagerTest {
         final AtomicReference<@Nullable Consumer<Channel>> initCallback = new AtomicReference<>();
         final AtomicBoolean encryptionEnabled = new AtomicBoolean();
         final AtomicReference<@Nullable SecretKey> installedSecret = new AtomicReference<>();
+        final AtomicReference<@Nullable FakeKeyExchange> modernExchange = new AtomicReference<>();
+        boolean modern;
 
         FakeLoginBridge() throws Exception {
             KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
@@ -148,6 +175,14 @@ class StandalonePremiumManagerTest {
         public void enableEncryption(Channel channel, SecretKey secretKey) {
             encryptionEnabled.set(true);
             installedSecret.set(secretKey);
+        }
+
+        @Override
+        public @Nullable KeyExchange newKeyExchange(Channel channel, String username) {
+            if (!modern) return null;
+            FakeKeyExchange ke = new FakeKeyExchange();
+            modernExchange.set(ke);
+            return ke;
         }
 
         @Override
@@ -323,6 +358,83 @@ class StandalonePremiumManagerTest {
             mgr.recordVerifiedGrant(res.accountId(), offlineUuid, "AlexPrem", res.pendingConfirmed());
             assertNotNull(mgr.consumeVerifiedGrant(offlineUuid, "AlexPrem"));
             assertNull(mgr.consumeVerifiedGrant(offlineUuid, "AlexPrem"));
+            ch.finishAndReleaseAll();
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void sessionKeyHandshakeEnablesEncryptionOnlyAfterAckAndRejectsBadSignature() throws Exception {
+        UUID offlineUuid = UUID.randomUUID();
+        UUID mojangUuid = UUID.randomUUID();
+        String undashedMojang = mojangUuid.toString().replace("-", "");
+        AtomicReference<String> lastQuery = new AtomicReference<>();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        try (Database db = new Database(DbConfig.memory())) {
+            server.createContext("/hasJoined", ex -> {
+                lastQuery.set(ex.getRequestURI().getRawQuery());
+                byte[] body = ("{\"id\":\"%s\",\"name\":\"AlexPrem\",\"properties\":[]}")
+                        .formatted(undashedMojang).getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(200, body.length);
+                try (OutputStream os = ex.getResponseBody()) {
+                    os.write(body);
+                }
+            });
+            server.start();
+
+            Migrations.migrate(db);
+            AccountStore accounts = new AccountStore(db);
+            accounts.createAccount("alexprem", "AlexPrem", offlineUuid, null, "hash",
+                    HashAlgorithm.ARGON2ID, false, true, 1_000L, "127.0.0.1").join();
+
+            accounts.createAccount("badprem", "BadPrem", UUID.randomUUID(), null, "hash",
+                    HashAlgorithm.ARGON2ID, false, true, 1_000L, "127.0.0.1").join();
+
+            FakeLoginBridge bridge = new FakeLoginBridge();
+            bridge.modern = true;
+            Settings settings = standaloneSettings(false);
+            MojangSessionClient client = new MojangSessionClient(
+                    "http://127.0.0.1:" + server.getAddress().getPort() + "/hasJoined");
+            StandalonePremiumManager mgr = new StandalonePremiumManager(
+                    new InlineScheduler(), Component::text, u -> false, () -> false,
+                    accounts, new AuditStore(db), ServerSecrets.generateEphemeral(),
+                    () -> settings, () -> false, bridge, client);
+            mgr.install();
+
+            // A tampered key packet closes the connection and never reaches Mojang
+            EmbeddedChannel bad = new EmbeddedChannel();
+            installDummyPacketHandler(bad);
+            bridge.initCallback.get().accept(bad);
+            bad.writeInbound(new FakeHello("BadPrem", UUID.randomUUID()));
+            awaitOutbound(bad, FakeSessionKeyRequest.class);
+            bad.writeInbound(new FakeSessionKeyResponse(false));
+            assertFalse(bad.isActive());
+            assertNull(lastQuery.get());
+            bad.finishAndReleaseAll();
+
+            EmbeddedChannel ch = new EmbeddedChannel();
+            installDummyPacketHandler(ch);
+            bridge.initCallback.get().accept(ch);
+            ch.writeInbound(new FakeHello("AlexPrem", UUID.randomUUID()));
+            awaitOutbound(ch, FakeSessionKeyRequest.class);
+            FakeKeyExchange ke = bridge.modernExchange.get();
+            assertNotNull(ke);
+
+            ch.writeInbound(new FakeSessionKeyResponse(true));
+            awaitOutbound(ch, FakeApplyEncryption.class);
+            assertTrue(lastQuery.get().contains("serverId=" + ke.serverId));
+            // Not encrypted and hello not released until the client acknowledges
+            assertFalse(ke.encrypted.get());
+            assertNull(ch.readInbound());
+
+            ch.writeInbound(new FakeOptionsApplied());
+            FakeHello passed = awaitInbound(ch, FakeHello.class);
+            assertEquals("AlexPrem", passed.name());
+            assertEquals(mojangUuid, passed.profileId());
+            assertTrue(ke.encrypted.get());
+            assertNotNull(ch.attr(StandalonePremiumManager.VERIFIED_ATTR).getAndSet(null));
             ch.finishAndReleaseAll();
         } finally {
             server.stop(0);
