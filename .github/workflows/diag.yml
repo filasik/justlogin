@@ -18,7 +18,7 @@ jobs:
           ls cache || true
           find . -name "*.jar" | head -20
           JAR=$(find . -path "./versions/*" -name "*.jar" | head -1):cache/mojang_26.4.jar
-          for c in net.minecraft.network.protocol.login.ClientboundKeyPacket net.minecraft.util.crypto.SessionKeyExchange 'net.minecraft.util.crypto.SessionKeyExchange$Side' 'net.minecraft.util.crypto.SessionKeyExchange$ServerSideFactory' net.minecraft.util.crypto.SessionCommonInfo net.minecraft.util.crypto.PublicPeerInfo net.minecraft.util.crypto.SessionKeys net.minecraft.util.crypto.StreamCryptoUtils 'net.minecraft.util.crypto.StreamCryptoUtils$IVPair' net.minecraft.util.crypto.SigningCryptoUtils net.minecraft.network.protocol.login.ServerboundKeyPacket net.minecraft.network.Connection net.minecraft.server.network.ServerLoginPacketListenerImpl; do
+          for c in 'net.minecraft.util.crypto.StreamCryptoUtils$IVGenerator' 'net.minecraft.server.network.ServerLoginPacketListenerImpl$1' net.minecraft.network.protocol.login.ClientboundApplyOptionsPacket net.minecraft.network.protocol.login.ServerboundOptionsAppliedPacket net.minecraft.network.protocol.login.ConnectionOptionsPacket net.minecraft.server.MinecraftServer; do
             echo "=====CLASS $c"
             javap -p -c -constants -cp "$JAR" "$c" 2>&1 | grep -v "^\s*[0-9]*: \(aload\|astore\|iload\|istore\|dup\|pop\|return\|areturn\|ireturn\|nop\)"
           done
