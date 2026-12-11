@@ -111,7 +111,22 @@ public final class StandaloneLoginBridge implements LoginBridge {
             Method helloUuid = findFirstMethod(helloClass, "profileId", "getProfileId");
             Constructor<?> helloCtor = helloClass.getConstructor(String.class, UUID.class);
 
-            Class<?> clientHelloClass = nms("net.minecraft.network.protocol.login.ClientboundHelloPacket");
+            Class<?> clientHelloClass;
+            try {
+                clientHelloClass = nms("net.minecraft.network.protocol.login.ClientboundHelloPacket");
+            } catch (ClassNotFoundException e) {
+                // Minecraft 26.4 replaced the RSA hello/key exchange with a new session key exchange
+                // (ClientboundKeyPacket, SessionKeyExchange). The hook is not ported yet; stay fail-closed.
+                try {
+                    nms("net.minecraft.network.protocol.login.ClientboundKeyPacket");
+                    logger.warning("Standalone premium login hook is not supported on Minecraft 26.4+ yet "
+                            + "(the login encryption protocol changed). /premium stays unavailable; "
+                            + "use a Velocity/BungeeCord proxy for premium login or password mode.");
+                    return null;
+                } catch (ClassNotFoundException ignored) {
+                    throw e;
+                }
+            }
             Constructor<?> clientHelloCtor;
             boolean takesShouldAuth;
             try {
@@ -173,7 +188,6 @@ public final class StandaloneLoginBridge implements LoginBridge {
                     asVanilla
             );
         } catch (Throwable t) {
-            diagnose(logger);
             logger.warning("Standalone Netty premium hook could not initialize on this server build ("
                     + t.getClass().getSimpleName() + ": " + t.getMessage() + "). Falling back to proxy/password mode.");
             return null;
@@ -209,47 +223,6 @@ public final class StandaloneLoginBridge implements LoginBridge {
                 // fall through to the original error
             }
             throw first;
-        }
-    }
-
-    private static void diagnose(Logger logger) {
-        try {
-            for (String c : new String[]{"net.minecraft.server.network.ServerLoginPacketListenerImpl",
-                    "net.minecraft.util.crypto.SessionKeyExchange", "net.minecraft.util.crypto.SessionKeys",
-                    "net.minecraft.network.protocol.login.ServerboundKeyPacket",
-                    "net.minecraft.network.protocol.login.ServerboundHelloPacket",
-                    "net.minecraft.network.Connection"}) {
-                Class<?> k = Class.forName(c);
-                StringBuilder sb = new StringBuilder("DIAG " + c + " super=" + k.getSuperclass() + " ifaces=" + java.util.Arrays.toString(k.getInterfaces()));
-                for (var m : k.getDeclaredConstructors()) sb.append(" | CTOR ").append(m.toGenericString());
-                for (var m : k.getDeclaredMethods()) {
-                    if (m.getName().startsWith("lambda$")) continue;
-                    if (c.endsWith("Connection") && !m.getName().toLowerCase().contains("encrypt") && !m.getName().toLowerCase().contains("key")) continue;
-                    sb.append(" | M ").append(m.getReturnType().getSimpleName()).append(' ').append(m.getName())
-                            .append(java.util.Arrays.toString(java.util.Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName).toArray()));
-                }
-                if (!c.endsWith("Connection")) for (var f : k.getDeclaredFields()) sb.append(" | F ").append(f.getType().getSimpleName()).append(' ').append(f.getName());
-                logger.warning(sb.toString());
-            }
-            StringBuilder sb = new StringBuilder("DIAG cryptoEntries");
-            var src = Class.forName("net.minecraft.network.Connection").getProtectionDomain().getCodeSource();
-            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(java.nio.file.Path.of(src.getLocation().toURI()).toFile())) {
-                var en = zip.entries();
-                while (en.hasMoreElements()) {
-                    String n = en.nextElement().getName();
-                    if (n.startsWith("net/minecraft/util/crypto/") || n.contains("ClientboundHello") || n.contains("ClientboundLogin")) sb.append(' ').append(n);
-                }
-            }
-            logger.warning(sb.toString());
-            Class<?> iface = Class.forName("net.minecraft.network.protocol.login.ServerLoginPacketListener");
-            sb = new StringBuilder("DIAG ServerLoginPacketListener");
-            for (var m : iface.getMethods()) sb.append(" | ").append(m.getName()).append(java.util.Arrays.toString(java.util.Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName).toArray()));
-            logger.warning(sb.toString());
-            sb = new StringBuilder("DIAG LoginPacketTypes");
-            for (var f : Class.forName("net.minecraft.network.protocol.login.LoginPacketTypes").getDeclaredFields()) sb.append(" | ").append(f.getGenericType()).append(' ').append(f.getName());
-            logger.warning(sb.toString());
-        } catch (Throwable e) {
-            logger.warning("DIAG failed " + e);
         }
     }
 
