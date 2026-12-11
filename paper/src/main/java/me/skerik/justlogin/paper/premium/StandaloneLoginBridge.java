@@ -173,6 +173,7 @@ public final class StandaloneLoginBridge implements LoginBridge {
                     asVanilla
             );
         } catch (Throwable t) {
+            diagnose(logger);
             logger.warning("Standalone Netty premium hook could not initialize on this server build ("
                     + t.getClass().getSimpleName() + ": " + t.getMessage() + "). Falling back to proxy/password mode.");
             return null;
@@ -208,6 +209,25 @@ public final class StandaloneLoginBridge implements LoginBridge {
                 // fall through to the original error
             }
             throw first;
+        }
+    }
+
+    private static void diagnose(Logger logger) {
+        try {
+            var src = Class.forName("net.minecraft.network.Connection").getProtectionDomain().getCodeSource();
+            logger.warning("DIAG source=" + (src == null ? null : src.getLocation()));
+            java.nio.file.Path jar = java.nio.file.Path.of(src.getLocation().toURI());
+            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jar.toFile())) {
+                var en = zip.entries();
+                while (en.hasMoreElements()) {
+                    String n = en.nextElement().getName();
+                    if (n.startsWith("net/minecraft/network/protocol/login/") || n.contains("HelloPacket")) {
+                        logger.warning("DIAG " + n);
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            logger.warning("DIAG failed " + e);
         }
     }
 
