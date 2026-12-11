@@ -305,11 +305,19 @@ public final class StandalonePremiumManager {
             }
 
             // Unexpected packet while waiting on async decision / Mojang challenge -> fail closed
+            log(java.util.logging.Level.INFO, "Premium verification for " + helloUsername + ": unexpected packet "
+                    + msg.getClass().getName() + " at stage " + stage
+                    + " (protocol translators such as ViaVersion can change the login handshake)");
             failClosed(ctx, "premium.verification-failed");
         }
 
         @Override
         public void channelInactive(ChannelHandlerContext ctx) throws Exception {
+            if (helloUsername != null && stage != Stage.PASSTHROUGH && stage != Stage.CLOSED
+                    && stage != Stage.INITIAL && stage != Stage.DECIDING_HELLO) {
+                log(java.util.logging.Level.INFO, "Premium verification for " + helloUsername
+                        + ": client disconnected at stage " + stage + " (client did not complete the handshake)");
+            }
             if (helloUsername != null && stage != Stage.PASSTHROUGH) {
                 proxyAuth.onDisconnect(helloUsername);
             }
@@ -336,6 +344,7 @@ public final class StandalonePremiumManager {
                     }
                 }
                 case FORCE_ONLINE -> {
+                    log(java.util.logging.Level.INFO, "Starting Mojang session verification for " + helloUsername);
                     try {
                         this.keyExchange = bridge.newKeyExchange(channel, helloUsername);
                     } catch (Throwable e) {
