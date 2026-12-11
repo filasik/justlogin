@@ -7,7 +7,7 @@
 **Modern account authentication for Paper `1.21.7–26.x`, Folia, Velocity, and BungeeCord.**  
 Native **Configuration-phase Paper Dialogs**, **Argon2id** hashing, **standalone & proxy `/premium` Mojang auto-login**, **custom skin management (`/skin`)**, **immutable server UUIDs**, **RFC 6238 2FA**, **SMTP email recovery**, and an **AES-256-GCM encrypted Web Editor**.
 
-[![Paper](https://img.shields.io/badge/Paper-1.21.7–26.3-1f6feb?style=flat-square)](https://papermc.io)
+[![Paper](https://img.shields.io/badge/Paper-1.21.7–26.4-1f6feb?style=flat-square)](https://papermc.io)
 [![Platforms](https://img.shields.io/badge/Proxy-Velocity%20%7C%20BungeeCord-0ea5e9?style=flat-square)](https://papermc.io/software/velocity)
 [![Folia](https://img.shields.io/badge/Folia-supported-2dd4bf?style=flat-square)](https://papermc.io/software/folia)
 [![Java](https://img.shields.io/badge/Java-21%2B-e0a21a?style=flat-square)](https://adoptium.net)
@@ -155,13 +155,13 @@ JustLogin only talks to the following services. Nothing else is contacted, and n
 
 ### Standalone Paper Server
 
-1. Drop `JustLogin-1.0.7.jar` into `plugins/` on a **Paper `1.21.7–26.x`** server (`Java 21+`) and start the server.
+1. Drop `JustLogin-1.0.8.jar` into `plugins/` on a **Paper `1.21.7–26.x`** server (`Java 21+`) and start the server.
 2. On first boot, `JustLoginLoader` downloads runtime libraries (`libraries.txt`), generates `plugins/JustLogin/secrets.key`, initializes `plugins/JustLogin/data/justlogin.db` (SQLite), and extracts `messages_en.yml`, `messages_cs.yml`, and `messages_sk.yml`.
 3. Everything works out of the box — including native Configuration-phase Dialogs (`1.21.7+`) and standalone `/premium` verification. Adjust `plugins/JustLogin/config.yml` anytime and run `/jl reload`.
 
 ### Velocity or BungeeCord Network
 
-1. Place `JustLogin-Velocity-1.0.7.jar` on Velocity (or `JustLogin-Bungee-1.0.7.jar` on BungeeCord) and `JustLogin-1.0.7.jar` on every Paper backend.
+1. Place `JustLogin-Velocity-1.0.8.jar` on Velocity (or `JustLogin-Bungee-1.0.8.jar` on BungeeCord) and `JustLogin-1.0.8.jar` on every Paper backend.
 2. Generate a random `proxy.shared-secret` (at least 16 characters) and set the **exact same secret** in both proxy and Paper `config.yml`.
 3. Configure the **same MariaDB database** under `storage` in both proxy and Paper `config.yml`.
 4. Set `proxy.enabled: true` and `proxy.mode: velocity` (or `bungee`) on Paper, matching Paper's native forwarding (`config/paper-global.yml` for Velocity modern forwarding or `spigot.yml` for BungeeCord).
@@ -294,9 +294,9 @@ if (api != null && api.isAuthenticated(player)) {
 ```
 
 Output JARs after build:
-- `paper/build/libs/JustLogin-1.0.7.jar`
-- `velocity/build/libs/JustLogin-Velocity-1.0.7.jar`
-- `bungee/build/libs/JustLogin-Bungee-1.0.7.jar`
+- `paper/build/libs/JustLogin-1.0.8.jar`
+- `velocity/build/libs/JustLogin-Velocity-1.0.8.jar`
+- `bungee/build/libs/JustLogin-Bungee-1.0.8.jar`
 
 ---
 

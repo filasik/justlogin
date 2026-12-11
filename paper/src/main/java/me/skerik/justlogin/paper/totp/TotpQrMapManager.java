@@ -59,6 +59,21 @@ public final class TotpQrMapManager implements Listener {
         this.ctx = ctx;
     }
 
+    /**
+     * Resolves the client-only map packet adapter once at startup so a server build whose internals changed is
+     * reported in the log right away instead of on the first {@code /2fa setup}. Returns {@code false} when the
+     * adapter is unavailable; {@code /2fa setup} then falls back to the manual secret.
+     */
+    public synchronized boolean probe() {
+        if (packets != null) return true;
+        try {
+            packets = new QrMapPackets();
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            return false;
+        }
+    }
+
     public synchronized void show(Player player, String uri, PendingTotpSetup pending) {
         hide(player);
         if (closed || !ctx.settings().totpQrMapEnabled()) return;

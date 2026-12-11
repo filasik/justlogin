@@ -100,7 +100,7 @@ modrinth {
     versionNumber = project.version as String
     versionType = "release"
     uploadFile.set(tasks.shadowJar)
-    gameVersions.addAll("1.21.7", "1.21.8", "1.21.11", "26.1.2", minecraftVersionProp)
+    gameVersions.addAll("1.21.7", "1.21.8", "1.21.11", "26.1.2", "26.3", minecraftVersionProp)
     loaders.addAll("paper", "purpur", "folia")
     @Suppress("UNCHECKED_CAST")
     changelog = rootProject.extra["releaseNotes"] as Provider<String>

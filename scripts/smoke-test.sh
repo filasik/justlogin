@@ -101,6 +101,12 @@ if ! grep -q "standalone + premium (hook active)" "$CHECK_LOG"; then
   exit 1
 fi
 
+if grep -q "2FA QR map display is unavailable" "$CHECK_LOG"; then
+  echo "JustLogin 2FA QR map packets could not be resolved — NMS reflection for QR maps may be broken!"
+  tail -n 60 "$CHECK_LOG"
+  exit 1
+fi
+
 if grep -E "ERROR|SEVERE|Exception" "$CHECK_LOG" | grep -qi "JustLogin"; then
   echo "JustLogin errors detected in smoke server log:"
   grep -i -E "JustLogin|ERROR|SEVERE|Exception" "$CHECK_LOG"

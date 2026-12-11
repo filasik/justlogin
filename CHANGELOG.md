@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.8] - 2026-12-11
+
+### Added
+- **Minecraft / Paper 26.4 support**: tested against Paper 26.4 (the standalone premium login hook and the 2FA QR map packets resolve on 26.4). Supported range is now Paper `1.21.7–26.4`; the Modrinth listing adds 26.3 and 26.4.
+- At startup JustLogin now checks once that the 2FA QR map display works on the running server build and logs a warning if it does not (`/2fa setup` then shows the secret for manual entry), instead of failing silently on the first `/2fa setup`.
+
+### Changed
+- Build tooling: the smoke test runs on Paper 26.4 and also fails when the 2FA QR map packets cannot be resolved.
+
 ## [1.0.7] - 2026-12-06
 
 ### Fixed
