@@ -108,6 +108,7 @@ class StandalonePremiumManagerTest {
         final AtomicReference<@Nullable SecretKey> installedSecret = new AtomicReference<>();
         final AtomicReference<@Nullable FakeKeyExchange> modernExchange = new AtomicReference<>();
         boolean modern;
+        boolean failRegister;
 
         FakeLoginBridge() throws Exception {
             KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
@@ -117,6 +118,7 @@ class StandalonePremiumManagerTest {
 
         @Override
         public void registerChannelListener(Key key, Consumer<Channel> onInit) {
+            if (failRegister) throw new IllegalStateException("listener already registered");
             initCallback.set(onInit);
         }
 
@@ -550,6 +552,9 @@ class StandalonePremiumManagerTest {
                     settingsRef::get, forwarding::get, bridge, new MojangSessionClient());
 
             assertTrue(mgr.isHookAvailable());
+            assertFalse(mgr.isActiveRuntime(), "not active before the Paper listener is registered");
+            mgr.install();
+            assertTrue(mgr.isInstalled());
             assertTrue(mgr.isActiveRuntime());
 
             onlineMode.set(true);
@@ -570,6 +575,30 @@ class StandalonePremiumManagerTest {
             disabledCfg.set("premium.standalone-enabled", false);
             disabledCfg.set("proxy.enabled", false);
             settingsRef.set(Settings.load(disabledCfg, tempDir));
+            assertFalse(mgr.isActiveRuntime());
+        }
+    }
+
+    @Test
+    void failedListenerRegistrationDisablesRuntimeInsteadOfRejectingPremiumPlayers() throws Exception {
+        try (Database db = new Database(DbConfig.memory())) {
+            Migrations.migrate(db);
+            FakeLoginBridge bridge = new FakeLoginBridge();
+            bridge.failRegister = true;
+            Settings settings = standaloneSettings(false);
+            StandalonePremiumManager mgr = new StandalonePremiumManager(
+                    new InlineScheduler(), Component::text, u -> false, () -> false,
+                    new AccountStore(db), new AuditStore(db), ServerSecrets.generateEphemeral(),
+                    () -> settings, () -> false, bridge, new MojangSessionClient());
+            mgr.install();
+            assertFalse(mgr.isInstalled());
+            assertFalse(mgr.isActiveRuntime());
+
+            // A later install (e.g. after a reload) replaces whatever was registered before
+            bridge.failRegister = false;
+            mgr.install();
+            assertTrue(mgr.isActiveRuntime());
+            mgr.uninstall();
             assertFalse(mgr.isActiveRuntime());
         }
     }

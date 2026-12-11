@@ -76,6 +76,8 @@ public final class StandalonePremiumManager {
     private final MojangSessionClient sessionClient;
     private final ProxyAuthService proxyAuth;
     private final Map<UUID, VerifiedGrant> verifiedGrantsByUuid = new ConcurrentHashMap<>();
+    private volatile boolean installed;
+    private volatile java.util.logging.@Nullable Logger logger;
 
     public StandalonePremiumManager(
             Scheduler scheduler,
@@ -136,9 +138,25 @@ public final class StandalonePremiumManager {
         return bridge != null;
     }
 
+    /** Where install problems and failed handshakes are reported; optional. */
+    public void setLogger(java.util.logging.@Nullable Logger logger) {
+        this.logger = logger;
+    }
+
+    /** {@code true} once the Netty channel listener is actually registered with Paper. */
+    public boolean isInstalled() {
+        return installed;
+    }
+
+    private void log(java.util.logging.Level level, String message) {
+        java.util.logging.Logger l = logger;
+        if (l != null) l.log(level, message);
+    }
+
     public boolean isActiveRuntime() {
         Settings s = settingsSupplier.get();
         return bridge != null
+                && installed
                 && !onlineModeSupplier.getAsBoolean()
                 && !s.proxyEnabled()
                 && s.standalonePremiumEnabled()
@@ -150,12 +168,21 @@ public final class StandalonePremiumManager {
             return;
         }
         try {
+            // A listener left behind by a previous instance of this plugin (reload through a plugin manager, failed
+            // disable) would make registration fail or keep an orphaned handler pointing at a closed database.
+            bridge.unregisterChannelListener(LISTENER_KEY);
             bridge.registerChannelListener(LISTENER_KEY, this::attachHandler);
-        } catch (Exception ignored) {
+            installed = true;
+        } catch (Throwable t) {
+            installed = false;
+            log(java.util.logging.Level.WARNING, "Standalone premium hook could not be registered with Paper ("
+                    + t.getClass().getSimpleName() + ": " + t.getMessage()
+                    + "). /premium login is unavailable until the server is restarted.");
         }
     }
 
     public void uninstall() {
+        installed = false;
         if (bridge != null) {
             bridge.unregisterChannelListener(LISTENER_KEY);
         }
@@ -467,6 +494,8 @@ public final class StandalonePremiumManager {
         }
 
         private void failClosed(ChannelHandlerContext ctx, String messageKey) {
+            log(java.util.logging.Level.INFO, "Premium verification for " + helloUsername
+                    + " ended at stage " + stage + ": " + messageKey);
             stage = Stage.CLOSED;
             pendingHelloPacket = null;
             if (helloUsername != null) {

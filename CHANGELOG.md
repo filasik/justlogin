@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.10] - 2026-12-11
+
+### Fixed
+- **Standalone `/premium` reported as active although the hook was not registered**: if registering the Netty login hook with Paper failed (for example a stale listener left by a plugin-manager reload), JustLogin still behaved as if the hook worked, so verified-premium players were kicked with "This account requires Mojang online authentication." The hook is now only considered active once registration succeeded, a registration failure is logged as a warning (and the banner shows "standalone (hook unavailable)"), and installing first removes any stale listener with the same key.
+- Failed premium handshakes now log why they ended (stage and reason) instead of failing silently.
+
 ## [1.0.9] - 2026-12-11
 
 ### Added
