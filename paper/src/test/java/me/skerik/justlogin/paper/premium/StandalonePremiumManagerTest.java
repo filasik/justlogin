@@ -389,6 +389,9 @@ class StandalonePremiumManagerTest {
             accounts.createAccount("alexprem", "AlexPrem", offlineUuid, null, "hash",
                     HashAlgorithm.ARGON2ID, false, true, 1_000L, "127.0.0.1").join();
 
+            accounts.createAccount("badprem", "BadPrem", UUID.randomUUID(), null, "hash",
+                    HashAlgorithm.ARGON2ID, false, true, 1_000L, "127.0.0.1").join();
+
             FakeLoginBridge bridge = new FakeLoginBridge();
             bridge.modern = true;
             Settings settings = standaloneSettings(false);
@@ -404,7 +407,7 @@ class StandalonePremiumManagerTest {
             EmbeddedChannel bad = new EmbeddedChannel();
             installDummyPacketHandler(bad);
             bridge.initCallback.get().accept(bad);
-            bad.writeInbound(new FakeHello("AlexPrem", UUID.randomUUID()));
+            bad.writeInbound(new FakeHello("BadPrem", UUID.randomUUID()));
             awaitOutbound(bad, FakeSessionKeyRequest.class);
             bad.writeInbound(new FakeSessionKeyResponse(false));
             assertFalse(bad.isActive());
