@@ -131,6 +131,7 @@ public final class Context {
                 loginBridge,
                 new MojangSessionClient()
         );
+        this.standalonePremium.setLogger(this.logger);
         MojangApiClient skinMojangApi = new MojangApiClient(
                 () -> this.settings.skinsCacheSeconds(), System::currentTimeMillis);
         this.skinClient = new MojangSkinClient(

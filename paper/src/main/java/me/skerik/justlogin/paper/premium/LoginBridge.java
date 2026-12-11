@@ -3,6 +3,7 @@ package me.skerik.justlogin.paper.premium;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelHandlerContext;
 import java.util.UUID;
+import me.skerik.justlogin.core.service.MojangSessionClient;
 import java.util.function.Consumer;
 import javax.crypto.SecretKey;
 import net.kyori.adventure.key.Key;
@@ -64,6 +65,17 @@ public interface LoginBridge {
 
         /** Installs the negotiated stream ciphers on the connection. */
         void enableEncryption(Channel channel) throws Exception;
+    }
+
+    /**
+     * Mojang {@code hasJoined} check performed through the server's own session service (the same object vanilla
+     * uses). Protocol translators such as ViaVersion hook that service to substitute the server id of clients with
+     * another protocol version, which a direct HTTP call would bypass. Returns {@code null} when the server's session
+     * service cannot be used, in which case the plugin's own HTTP client is used.
+     */
+    default java.util.concurrent.@Nullable CompletableFuture<MojangSessionClient.HasJoinedResult> hasJoinedViaServer(
+            String username, String serverId, @Nullable String clientIp) {
+        return null;
     }
 
     /** Starts the 26.4+ handshake for a connection; {@code null} on bridges that use the legacy RSA handshake. */

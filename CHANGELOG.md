@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-11
+
+### Fixed
+- **Standalone `/premium` for newer clients joining through ViaVersion**: the Mojang `hasJoined` check now goes through the server's own session service (the one vanilla uses) instead of a separate HTTP client. ViaVersion hooks that service to substitute the server id of a client with a newer protocol (for example a 26.4 client on a 26.3 server), so with a direct HTTP call Mojang answered "no matching join" (HTTP 204) and the player was refused. If the session service cannot be found, the previous direct call is used as a fallback.
+
+## [1.0.11] - 2026-12-11
+
+### Changed
+- Failed standalone premium verification now logs why: the HTTP status returned by Mojang's `hasJoined` and, for "no matching join", the likely causes (a client whose login handshake was translated by a protocol translator such as ViaVersion, a name mismatch, or a different client IP with `premium.prevent-proxy-connections`).
+
+## [1.0.10] - 2026-12-11
+
+### Fixed
+- **Standalone `/premium` reported as active although the hook was not registered**: if registering the Netty login hook with Paper failed (for example a stale listener left by a plugin-manager reload), JustLogin still behaved as if the hook worked, so verified-premium players were kicked with "This account requires Mojang online authentication." The hook is now only considered active once registration succeeded, a registration failure is logged as a warning (and the banner shows "standalone (hook unavailable)"), and installing first removes any stale listener with the same key.
+- Failed premium handshakes now log why they ended (stage and reason) instead of failing silently.
+
 ## [1.0.9] - 2026-12-11
 
 ### Added

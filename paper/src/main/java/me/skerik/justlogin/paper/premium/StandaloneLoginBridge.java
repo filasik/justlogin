@@ -16,6 +16,7 @@ import java.util.logging.Logger;
 import javax.crypto.SecretKey;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
+import me.skerik.justlogin.core.service.MojangSessionClient;
 import org.bukkit.Bukkit;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.jspecify.annotations.Nullable;
@@ -414,6 +415,96 @@ public final class StandaloneLoginBridge implements LoginBridge {
     @Override
     public @Nullable KeyExchange newKeyExchange(Channel channel, String username) throws Exception {
         return modern == null ? null : new ModernKeyExchange(modern, channel, username);
+    }
+
+    @Override
+    public java.util.concurrent.@Nullable CompletableFuture<MojangSessionClient.HasJoinedResult> hasJoinedViaServer(
+            String username, String serverId, @Nullable String clientIp) {
+        try {
+            Object mcServer = Bukkit.getServer().getClass().getMethod("getServer").invoke(Bukkit.getServer());
+            // Resolved on every call: ViaVersion swaps the session service of the running server lazily.
+            Object sessionService = findSessionService(mcServer);
+            if (sessionService == null) return null;
+            Method hasJoined = null;
+            for (Method m : sessionService.getClass().getMethods()) {
+                if (m.getName().equals("hasJoinedServer") && m.getParameterCount() == 3
+                        && m.getParameterTypes()[0] == String.class && m.getParameterTypes()[1] == String.class) {
+                    hasJoined = m;
+                    break;
+                }
+            }
+            if (hasJoined == null) return null;
+            java.net.InetAddress ip = (clientIp == null || clientIp.isBlank())
+                    ? null : java.net.InetAddress.getByName(clientIp);
+            Method call = hasJoined;
+            return java.util.concurrent.CompletableFuture.completedFuture(
+                    readJoinResult(call.invoke(sessionService, username, serverId, ip)));
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable cause = e.getCause() == null ? e : e.getCause();
+            if (cause.getClass().getSimpleName().contains("AuthenticationUnavailable")) {
+                return java.util.concurrent.CompletableFuture.completedFuture(
+                        MojangSessionClient.HasJoinedResult.unavailable());
+            }
+            return java.util.concurrent.CompletableFuture.completedFuture(
+                    MojangSessionClient.HasJoinedResult.unavailable());
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Finds the server's session service the same way translators hook it: a field, or a record holding it. */
+    private static @Nullable Object findSessionService(Object mcServer) throws Exception {
+        for (Class<?> cur = mcServer.getClass(); cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+            for (Field f : cur.getDeclaredFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                String type = f.getType().getName();
+                boolean direct = type.equals("com.mojang.authlib.minecraft.MinecraftSessionService")
+                        || type.equals("com.mojang.authlib.minecraft.SessionService");
+                if (!direct && !f.getType().isRecord()) continue;
+                f.setAccessible(true);
+                Object value = f.get(mcServer);
+                if (value == null) continue;
+                if (direct) return value;
+                try {
+                    Method accessor = value.getClass().getMethod("sessionService");
+                    accessor.setAccessible(true);
+                    Object nested = accessor.invoke(value);
+                    if (nested != null) return nested;
+                } catch (NoSuchMethodException ignored) {
+                    // not the services record
+                }
+            }
+        }
+        return null;
+    }
+
+    private static MojangSessionClient.HasJoinedResult readJoinResult(@Nullable Object profileResult) throws Exception {
+        if (profileResult == null) {
+            return MojangSessionClient.HasJoinedResult.notAuthenticated();
+        }
+        Object profile = profileResult.getClass().getMethod("profile").invoke(profileResult);
+        UUID id = (UUID) profile.getClass().getMethod("id").invoke(profile);
+        String name = (String) profile.getClass().getMethod("name").invoke(profile);
+        String texturesValue = null;
+        String texturesSignature = null;
+        try {
+            Object props = profile.getClass().getMethod("properties").invoke(profile);
+            Object textures = props.getClass().getMethod("get", Object.class).invoke(props, "textures");
+            if (textures instanceof Iterable<?> it) {
+                for (Object prop : it) {
+                    texturesValue = (String) prop.getClass().getMethod("value").invoke(prop);
+                    texturesSignature = (String) prop.getClass().getMethod("signature").invoke(prop);
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+            // textures are optional
+        }
+        if (id == null || name == null) {
+            return MojangSessionClient.HasJoinedResult.notAuthenticated();
+        }
+        return new MojangSessionClient.HasJoinedResult(
+                MojangSessionClient.Status.VERIFIED, id, name, texturesValue, texturesSignature, 200);
     }
 
     private static KeyPair resolveServerKeyPair() throws Exception {
