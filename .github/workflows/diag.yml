@@ -1,0 +1,24 @@
+name: Diag
+on:
+  push:
+    branches: [claude/premium-hook-26-4]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '25'}
+      - name: Dump 26.4 login bytecode
+        run: |
+          set -x
+          mkdir w && cd w
+          URL=$(curl -s https://fill.papermc.io/v3/projects/paper/versions/26.4/builds/latest | jq -r '.downloads["server:default"].url')
+          curl -sL "$URL" -o paper.jar
+          java -Dpaperclip.patchonly=true -jar paper.jar || true
+          ls cache || true
+          JAR=$(ls cache/patched_*.jar | head -1)
+          for c in net.minecraft.network.protocol.login.ClientboundKeyPacket net.minecraft.util.crypto.SessionKeyExchange 'net.minecraft.util.crypto.SessionKeyExchange$Side' 'net.minecraft.util.crypto.SessionKeyExchange$ServerSideFactory' net.minecraft.util.crypto.SessionCommonInfo net.minecraft.util.crypto.PublicPeerInfo net.minecraft.util.crypto.SessionKeys net.minecraft.util.crypto.StreamCryptoUtils 'net.minecraft.util.crypto.StreamCryptoUtils$IVPair' net.minecraft.util.crypto.SigningCryptoUtils net.minecraft.network.protocol.login.ServerboundKeyPacket net.minecraft.network.Connection net.minecraft.server.network.ServerLoginPacketListenerImpl; do
+            echo "=====CLASS $c"
+            javap -p -c -constants -cp "$JAR" "$c" 2>&1 | grep -v "^\s*[0-9]*: \(aload\|astore\|iload\|istore\|dup\|pop\|return\|areturn\|ireturn\|nop\)" | gzip -c | base64 -w0 > /tmp/x.b64
+            javap -p -c -constants -cp "$JAR" "$c" 2>&1 | grep -v "^\s*[0-9]*: \(aload\|astore\|iload\|istore\|dup\|pop\|return\|areturn\|ireturn\|nop\)"
+          done
