@@ -220,31 +220,34 @@ public final class StandaloneLoginBridge implements LoginBridge {
                     "net.minecraft.network.protocol.login.ServerboundHelloPacket",
                     "net.minecraft.network.Connection"}) {
                 Class<?> k = Class.forName(c);
-                logger.warning("DIAG class " + c);
-                for (var m : k.getDeclaredConstructors()) logger.warning("DIAG ctor " + m);
+                StringBuilder sb = new StringBuilder("DIAG " + c + " super=" + k.getSuperclass() + " ifaces=" + java.util.Arrays.toString(k.getInterfaces()));
+                for (var m : k.getDeclaredConstructors()) sb.append(" | CTOR ").append(m.toGenericString());
                 for (var m : k.getDeclaredMethods()) {
+                    if (m.getName().startsWith("lambda$")) continue;
                     if (c.endsWith("Connection") && !m.getName().toLowerCase().contains("encrypt") && !m.getName().toLowerCase().contains("key")) continue;
-                    logger.warning("DIAG method " + m);
+                    sb.append(" | M ").append(m.getReturnType().getSimpleName()).append(' ').append(m.getName())
+                            .append(java.util.Arrays.toString(java.util.Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName).toArray()));
                 }
-                for (var f : k.getDeclaredFields()) if (!c.endsWith("ListenerImpl")) logger.warning("DIAG fld " + f);
+                if (!c.endsWith("Connection")) for (var f : k.getDeclaredFields()) sb.append(" | F ").append(f.getType().getSimpleName()).append(' ').append(f.getName());
+                logger.warning(sb.toString());
             }
-            java.util.Set<String> seen = new java.util.TreeSet<>();
+            StringBuilder sb = new StringBuilder("DIAG cryptoEntries");
             var src = Class.forName("net.minecraft.network.Connection").getProtectionDomain().getCodeSource();
             try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(java.nio.file.Path.of(src.getLocation().toURI()).toFile())) {
                 var en = zip.entries();
                 while (en.hasMoreElements()) {
                     String n = en.nextElement().getName();
-                    if (n.startsWith("net/minecraft/util/crypto/")) logger.warning("DIAG entry " + n);
+                    if (n.startsWith("net/minecraft/util/crypto/") || n.contains("ClientboundHello") || n.contains("ClientboundLogin")) sb.append(' ').append(n);
                 }
             }
-            for (String cand : new String[]{"net.minecraft.network.protocol.login.ClientboundHelloPacket",
-                    "net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket",
-                    "net.minecraft.network.protocol.login.ClientboundLoginFinishedPacket"}) {
-                try { Class.forName(cand); logger.warning("DIAG found " + cand); }
-                catch (Throwable e) { logger.warning("DIAG missing " + cand); }
-            }
-            Class<?> k = Class.forName("net.minecraft.server.network.ServerLoginPacketListenerImpl");
-            for (var m : k.getDeclaredMethods()) logger.warning("DIAG lmethod " + m.getName() + " " + java.util.Arrays.toString(m.getParameterTypes()));
+            logger.warning(sb.toString());
+            Class<?> iface = Class.forName("net.minecraft.network.protocol.login.ServerLoginPacketListener");
+            sb = new StringBuilder("DIAG ServerLoginPacketListener");
+            for (var m : iface.getMethods()) sb.append(" | ").append(m.getName()).append(java.util.Arrays.toString(java.util.Arrays.stream(m.getParameterTypes()).map(Class::getSimpleName).toArray()));
+            logger.warning(sb.toString());
+            sb = new StringBuilder("DIAG LoginPacketTypes");
+            for (var f : Class.forName("net.minecraft.network.protocol.login.LoginPacketTypes").getDeclaredFields()) sb.append(" | ").append(f.getGenericType()).append(' ').append(f.getName());
+            logger.warning(sb.toString());
         } catch (Throwable e) {
             logger.warning("DIAG failed " + e);
         }
