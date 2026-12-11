@@ -211,6 +211,7 @@ public final class StandalonePremiumManager {
         DECIDING_HELLO,
         AWAITING_KEY,
         AUTHENTICATING_MOJANG,
+        AWAITING_OPTIONS_ACK,
         PASSTHROUGH,
         CLOSED
     }
@@ -222,6 +223,8 @@ public final class StandalonePremiumManager {
         private @Nullable String helloUsername;
         private @Nullable Object pendingHelloPacket;
         private byte @Nullable [] expectedChallenge;
+        private LoginBridge.@Nullable KeyExchange keyExchange;
+        private @Nullable VerifiedChannelData verifiedData;
 
         LoginChannelHandler(Channel channel) {
             this.channel = channel;
@@ -260,8 +263,17 @@ public final class StandalonePremiumManager {
                 return;
             }
 
-            if (stage == Stage.AWAITING_KEY && bridge.isKeyPacket(msg)) {
+            if (stage == Stage.AWAITING_KEY && keyExchange != null && keyExchange.isKeyPacket(msg)) {
+                handleSessionKeyPacket(ctx, msg);
+                return;
+            }
+            if (stage == Stage.AWAITING_KEY && keyExchange == null && bridge.isKeyPacket(msg)) {
                 handleKeyPacket(ctx, msg);
+                return;
+            }
+            if (stage == Stage.AWAITING_OPTIONS_ACK && keyExchange != null
+                    && keyExchange.isOptionsAppliedPacket(msg)) {
+                finishSessionKeyHandshake(ctx);
                 return;
             }
 
@@ -297,6 +309,21 @@ public final class StandalonePremiumManager {
                     }
                 }
                 case FORCE_ONLINE -> {
+                    try {
+                        this.keyExchange = bridge.newKeyExchange(channel, helloUsername);
+                    } catch (Throwable e) {
+                        failClosed(ctx, "general.internal-error");
+                        return;
+                    }
+                    if (keyExchange != null) {
+                        this.stage = Stage.AWAITING_KEY;
+                        try {
+                            channel.writeAndFlush(keyExchange.requestPacket());
+                        } catch (Throwable e) {
+                            failClosed(ctx, "general.internal-error");
+                        }
+                        return;
+                    }
                     byte[] challenge = new byte[4];
                     RNG.nextBytes(challenge);
                     this.expectedChallenge = challenge;
@@ -345,6 +372,56 @@ public final class StandalonePremiumManager {
                     .whenComplete((res, ex) -> channel.eventLoop().execute(() -> handleHasJoinedResult(ctx, res, ex)));
         }
 
+        private void handleSessionKeyPacket(ChannelHandlerContext ctx, Object msg) {
+            LoginBridge.KeyExchange ke = keyExchange;
+            if (ke == null || helloUsername == null || !ke.acceptKeyPacket(msg)) {
+                // Signature / key agreement mismatch before encryption starts -> close the socket immediately
+                stage = Stage.CLOSED;
+                if (helloUsername != null) proxyAuth.onDisconnect(helloUsername);
+                ctx.close();
+                return;
+            }
+            stage = Stage.AUTHENTICATING_MOJANG;
+            String serverId = ke.serverId();
+            String clientIp = resolvePreventProxyIp();
+            String targetUser = helloUsername;
+            CompletableFuture.supplyAsync(() -> sessionClient.verifyHasJoined(targetUser, serverId, clientIp).join(),
+                    runnable -> scheduler.runAsync(runnable))
+                    .whenComplete((res, ex) -> channel.eventLoop().execute(() -> handleHasJoinedResult(ctx, res, ex)));
+        }
+
+        /** 26.4+: after Mojang verified the session, ask the client to enable encryption and wait for its ack. */
+        private void requestSessionEncryption(ChannelHandlerContext ctx) {
+            LoginBridge.KeyExchange ke = keyExchange;
+            try {
+                stage = Stage.AWAITING_OPTIONS_ACK;
+                channel.writeAndFlush(ke.applyEncryptionPacket());
+            } catch (Throwable e) {
+                failClosed(ctx, "general.internal-error");
+            }
+        }
+
+        private void finishSessionKeyHandshake(ChannelHandlerContext ctx) {
+            LoginBridge.KeyExchange ke = keyExchange;
+            VerifiedChannelData data = verifiedData;
+            Object original = pendingHelloPacket;
+            if (bridge == null || ke == null || data == null || original == null) {
+                failClosed(ctx, "premium.verification-failed");
+                return;
+            }
+            try {
+                ke.enableEncryption(channel);
+            } catch (Throwable e) {
+                stage = Stage.CLOSED;
+                if (helloUsername != null) proxyAuth.onDisconnect(helloUsername);
+                ctx.close();
+                return;
+            }
+            pendingHelloPacket = null;
+            channel.attr(VERIFIED_ATTR).set(data);
+            passThroughAndRemove(ctx, bridge.newHelloPacket(data.canonicalName(), data.mojangUuid(), original));
+        }
+
         private void handleHasJoinedResult(
                 ChannelHandlerContext ctx, MojangSessionClient.@Nullable HasJoinedResult res, @Nullable Throwable ex) {
             if (!channel.isActive() || stage != Stage.AUTHENTICATING_MOJANG || bridge == null) return;
@@ -358,8 +435,14 @@ public final class StandalonePremiumManager {
                 return;
             }
 
-            channel.attr(VERIFIED_ATTR).set(new VerifiedChannelData(
-                    res.uuid(), res.name(), res.texturesValue(), res.texturesSignature()));
+            VerifiedChannelData verified = new VerifiedChannelData(
+                    res.uuid(), res.name(), res.texturesValue(), res.texturesSignature());
+            if (keyExchange != null) {
+                this.verifiedData = verified;
+                requestSessionEncryption(ctx);
+                return;
+            }
+            channel.attr(VERIFIED_ATTR).set(verified);
             Object original = pendingHelloPacket;
             pendingHelloPacket = null;
             Object canonicalHello = bridge.newHelloPacket(res.name(), res.uuid(), original);
