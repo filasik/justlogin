@@ -214,18 +214,27 @@ public final class StandaloneLoginBridge implements LoginBridge {
 
     private static void diagnose(Logger logger) {
         try {
-            var src = Class.forName("net.minecraft.network.Connection").getProtectionDomain().getCodeSource();
-            logger.warning("DIAG source=" + (src == null ? null : src.getLocation()));
-            java.nio.file.Path jar = java.nio.file.Path.of(src.getLocation().toURI());
-            try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jar.toFile())) {
-                var en = zip.entries();
-                while (en.hasMoreElements()) {
-                    String n = en.nextElement().getName();
-                    if (n.startsWith("net/minecraft/network/protocol/login/") || n.contains("HelloPacket")) {
-                        logger.warning("DIAG " + n);
+            for (String cp : System.getProperty("java.class.path", "").split(java.io.File.pathSeparator)) {
+                logger.warning("DIAG cp " + cp);
+                java.io.File f = new java.io.File(cp);
+                if (!f.isFile()) continue;
+                try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(f)) {
+                    var en = zip.entries();
+                    while (en.hasMoreElements()) {
+                        String n = en.nextElement().getName();
+                        if (n.contains("HelloPacket") || n.contains("LoginDisconnect")) logger.warning("DIAG hit " + cp + " :: " + n);
                     }
                 }
             }
+            for (String c : new String[]{"net.minecraft.server.network.ServerLoginPacketListenerImpl"}) {
+                Class<?> k = Class.forName(c);
+                logger.warning("DIAG loader " + k.getClassLoader() + " src " + k.getProtectionDomain().getCodeSource());
+                for (var m : k.getDeclaredMethods()) {
+                    for (var pt : m.getParameterTypes()) if (pt.getName().contains("Hello")) logger.warning("DIAG param " + m + " " + pt.getName());
+                }
+                for (var f : k.getDeclaredFields()) logger.warning("DIAG field " + f.getType().getName() + " " + f.getName());
+            }
+            logger.warning("DIAG loader of plugin " + StandaloneLoginBridge.class.getClassLoader());
         } catch (Throwable e) {
             logger.warning("DIAG failed " + e);
         }
