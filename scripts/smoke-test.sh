@@ -95,8 +95,18 @@ if ! grep -q "JustLogin v" "$CHECK_LOG" || ! grep -q "Ready in" "$CHECK_LOG"; th
   exit 1
 fi
 
-if ! grep -q "standalone + premium (hook active)" "$CHECK_LOG"; then
+# Minecraft 26.4 changed the login encryption protocol; the standalone premium hook is not ported yet and must
+# fail closed with an explicit message instead of the generic "could not initialize" error.
+if grep -q "Standalone premium login hook is not supported on Minecraft 26.4+" "$CHECK_LOG"; then
+  echo "Note: standalone premium hook unavailable on this Minecraft version (expected on 26.4+)."
+elif ! grep -q "standalone + premium (hook active)" "$CHECK_LOG"; then
   echo "JustLogin standalone + premium (hook active) banner missing — NMS reflection hook may be broken!"
+  tail -n 60 "$CHECK_LOG"
+  exit 1
+fi
+
+if grep -q "2FA QR map display is unavailable" "$CHECK_LOG"; then
+  echo "JustLogin 2FA QR map packets could not be resolved — NMS reflection for QR maps may be broken!"
   tail -n 60 "$CHECK_LOG"
   exit 1
 fi

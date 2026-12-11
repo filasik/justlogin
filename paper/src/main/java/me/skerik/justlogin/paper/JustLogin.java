@@ -132,6 +132,10 @@ public final class JustLogin extends JavaPlugin {
         ctx.standalonePremium().install();
         getServer().getPluginManager().registerEvents(ctx.adminGui(), this);
         getServer().getPluginManager().registerEvents(ctx.totpQrMaps(), this);
+        if (initialSettings.totpQrMapEnabled() && !ctx.totpQrMaps().probe()) {
+            getLogger().warning("2FA QR map display is unavailable on this server build ("
+                    + getServer().getMinecraftVersion() + "); /2fa setup will show the secret for manual entry.");
+        }
         getServer().getServicesManager().register(
                 JustLoginAPI.class, new JustLoginApiImpl(ctx), this, ServicePriority.Normal);
         this.context = ctx;
