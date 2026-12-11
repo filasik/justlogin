@@ -106,12 +106,12 @@ public final class StandaloneLoginBridge implements LoginBridge {
             Method addListener = holderClass.getMethod("addListener", Key.class, listenerIface);
             Method removeListener = holderClass.getMethod("removeListener", Key.class);
 
-            Class<?> helloClass = Class.forName("net.minecraft.network.protocol.login.ServerboundHelloPacket");
+            Class<?> helloClass = nms("net.minecraft.network.protocol.login.ServerboundHelloPacket");
             Method helloName = findFirstMethod(helloClass, "name", "getName");
             Method helloUuid = findFirstMethod(helloClass, "profileId", "getProfileId");
             Constructor<?> helloCtor = helloClass.getConstructor(String.class, UUID.class);
 
-            Class<?> clientHelloClass = Class.forName("net.minecraft.network.protocol.login.ClientboundHelloPacket");
+            Class<?> clientHelloClass = nms("net.minecraft.network.protocol.login.ClientboundHelloPacket");
             Constructor<?> clientHelloCtor;
             boolean takesShouldAuth;
             try {
@@ -122,16 +122,16 @@ public final class StandaloneLoginBridge implements LoginBridge {
                 takesShouldAuth = false;
             }
 
-            Class<?> keyClass = Class.forName("net.minecraft.network.protocol.login.ServerboundKeyPacket");
+            Class<?> keyClass = nms("net.minecraft.network.protocol.login.ServerboundKeyPacket");
             Method keyChallengeValid = keyClass.getMethod("isChallengeValid", byte[].class, PrivateKey.class);
             Method keySecret = keyClass.getMethod("getSecretKey", PrivateKey.class);
 
-            Class<?> connClass = Class.forName("net.minecraft.network.Connection");
+            Class<?> connClass = nms("net.minecraft.network.Connection");
             Method setEncKey = connClass.getMethod("setEncryptionKey", SecretKey.class);
             Field connChannel = findFieldByType(connClass, Channel.class);
 
             Class<?> paperLoginConnClass = Class.forName("io.papermc.paper.connection.PaperPlayerLoginConnection");
-            Class<?> serverLoginListenerClass = Class.forName("net.minecraft.server.network.ServerLoginPacketListenerImpl");
+            Class<?> serverLoginListenerClass = nms("net.minecraft.server.network.ServerLoginPacketListenerImpl");
             Field loginConnListener = findFieldByType(paperLoginConnClass, serverLoginListenerClass);
             Field loginListenerConn = findFieldByType(serverLoginListenerClass, connClass);
 
@@ -140,8 +140,8 @@ public final class StandaloneLoginBridge implements LoginBridge {
             Constructor<?> disconnectCtor = null;
             Method asVanilla = null;
             try {
-                Class<?> nmsComp = Class.forName("net.minecraft.network.chat.Component");
-                Class<?> discClass = Class.forName("net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket");
+                Class<?> nmsComp = nms("net.minecraft.network.chat.Component");
+                Class<?> discClass = nms("net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket");
                 Class<?> advClass = Class.forName("io.papermc.paper.adventure.PaperAdventure");
                 disconnectCtor = discClass.getConstructor(nmsComp);
                 asVanilla = advClass.getMethod("asVanilla", Component.class);
@@ -176,6 +176,38 @@ public final class StandaloneLoginBridge implements LoginBridge {
             logger.warning("Standalone Netty premium hook could not initialize on this server build ("
                     + t.getClass().getSimpleName() + ": " + t.getMessage() + "). Falling back to proxy/password mode.");
             return null;
+        }
+    }
+
+    /**
+     * Loads a vanilla server class. If Mojang moved it to another package in a new Minecraft version, it is
+     * located by simple name inside the server jar that holds the login packets, so the hook survives renames.
+     */
+    private static Class<?> nms(String name) throws ClassNotFoundException {
+        try {
+            return Class.forName(name);
+        } catch (ClassNotFoundException first) {
+            String simple = name.substring(name.lastIndexOf('.') + 1);
+            try {
+                var source = Class.forName("net.minecraft.network.Connection").getProtectionDomain().getCodeSource();
+                if (source != null) {
+                    java.nio.file.Path jarPath = java.nio.file.Path.of(source.getLocation().toURI());
+                    if (java.nio.file.Files.isRegularFile(jarPath)) {
+                        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(jarPath.toFile())) {
+                            var entries = zip.entries();
+                            while (entries.hasMoreElements()) {
+                                String entry = entries.nextElement().getName();
+                                if (entry.startsWith("net/minecraft/") && entry.endsWith("/" + simple + ".class")) {
+                                    return Class.forName(entry.substring(0, entry.length() - 6).replace('/', '.'));
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception | LinkageError ignored) {
+                // fall through to the original error
+            }
+            throw first;
         }
     }
 
