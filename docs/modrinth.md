@@ -78,6 +78,7 @@ When an account moves between password login and Mojang-verified login, the play
 ### Works on Standalone Paper AND Velocity / BungeeCord
 
 - **Standalone Paper (`premium.standalone-enabled: true`)** — Works out of the box on a single Paper server with **no proxy, no ProtocolLib, and no PacketEvents**. JustLogin intercepts the login handshake directly on Paper's Netty pipeline, verifies Mojang encryption, applies the player's Mojang skin textures, and keeps their permanent `game_uuid` via `AsyncPlayerPreLoginEvent`.
+- **Known limitation on Minecraft 26.4+** — Mojang replaced the login encryption handshake, so the standalone hook is not ported yet. On 26.4+ standalone Paper logs a clear message and stays in password mode (fail-closed); `/premium` keeps working through the Velocity / BungeeCord companion.
 - **Velocity & BungeeCord Networks (`proxy.enabled: true`)** — `JustLogin-Velocity` / `JustLogin-Bungee` handles Mojang online-mode negotiation and UUID rewriting at the proxy edge, then forwards an **HMAC-SHA256 signed token** (`justlogin:auth`) with timestamp + single-use nonce to your Paper backends. Optional `proxy.auth-servers` keeps unauthenticated players on designated auth/lobby servers until `BACKEND_AUTH_OK` is received.
 
 <div align="center">
