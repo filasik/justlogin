@@ -12,13 +12,11 @@ jobs:
         run: |
           mkdir w && cd w
           URL=$(curl -s "https://api.modrinth.com/v2/project/viaversion/version?loaders=%5B%22paper%22%5D" | jq -r '[.[]|select(.version_number=="5.13.0")][0].files[0].url')
-          echo "URL=$URL"
           curl -sL "$URL" -o via.jar
-          ls -la via.jar
-          unzip -q -o via.jar -d x || true
-          echo "== classes mentioning encryption/login key"
-          unzip -l via.jar | grep -i -E "crypt|ClientboundKey|SessionKey|login.*hello|LoginHello|ServerboundKey|X25519|XDH" | head -60
-          echo "== strings"
-          grep -rl -a -E "X25519|XDH|SessionKeyExchange|ClientboundKeyPacket|computeKeysAuthenticationDigest|hasJoined|joinServer" x | head -40
-          echo "== 26.4 / 779 protocol dirs"
-          unzip -l via.jar | grep -i -E "v26_4|v26_3|26_4|1_26_4|Protocol26" | head -30
+          unzip -l via.jar | grep -i -E "SessionAuthentication|AuthenticationProvider" 
+          for c in com.viaversion.viaversion.bukkit.providers.BukkitSessionAuthenticationProvider com.viaversion.viaversion.protocols.v26_3to26_4.crypto.LegacyEncryption com.viaversion.viaversion.protocols.v26_3to26_4.crypto.SessionKeys26_4; do
+            echo "=====CLASS $c"
+            javap -p -c -constants -cp via.jar "$c" 2>&1 | grep -v "^\s*[0-9]*: \(aload\|astore\|iload\|istore\|dup\|pop\|return\|areturn\|ireturn\|nop\|checkcast\|new \)" | cut -c1-210
+          done
+          echo "=====Protocol login methods"
+          javap -p -c -constants -cp via.jar com.viaversion.viaversion.protocols.v26_3to26_4.Protocol26_3To26_4 2>&1 | grep -i -E "crypt|session|login|hello|authent|key|joinServer|hasJoined|LegacyEncryption|SessionKeys" | cut -c1-230 | head -80
