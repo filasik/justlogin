@@ -233,6 +233,17 @@ public final class StandalonePremiumManager {
         verifiedGrantsByUuid.entrySet().removeIf(e -> now > e.getValue().expiresAt());
     }
 
+    /** Prefers the server's own session service (so translators such as ViaVersion can adjust the server id). */
+    private MojangSessionClient.HasJoinedResult hasJoined(String username, String serverId, @Nullable String clientIp) {
+        if (bridge != null) {
+            var viaServer = bridge.hasJoinedViaServer(username, serverId, clientIp);
+            if (viaServer != null) {
+                return viaServer.join();
+            }
+        }
+        return sessionClient.verifyHasJoined(username, serverId, clientIp).join();
+    }
+
     private enum Stage {
         INITIAL,
         DECIDING_HELLO,
@@ -403,7 +414,7 @@ public final class StandalonePremiumManager {
             String clientIp = resolvePreventProxyIp();
             String targetUser = helloUsername;
 
-            CompletableFuture.supplyAsync(() -> sessionClient.verifyHasJoined(targetUser, serverId, clientIp).join(),
+            CompletableFuture.supplyAsync(() -> hasJoined(targetUser, serverId, clientIp),
                     runnable -> scheduler.runAsync(runnable))
                     .whenComplete((res, ex) -> channel.eventLoop().execute(() -> handleHasJoinedResult(ctx, res, ex)));
         }
@@ -421,7 +432,7 @@ public final class StandalonePremiumManager {
             String serverId = ke.serverId();
             String clientIp = resolvePreventProxyIp();
             String targetUser = helloUsername;
-            CompletableFuture.supplyAsync(() -> sessionClient.verifyHasJoined(targetUser, serverId, clientIp).join(),
+            CompletableFuture.supplyAsync(() -> hasJoined(targetUser, serverId, clientIp),
                     runnable -> scheduler.runAsync(runnable))
                     .whenComplete((res, ex) -> channel.eventLoop().execute(() -> handleHasJoinedResult(ctx, res, ex)));
         }

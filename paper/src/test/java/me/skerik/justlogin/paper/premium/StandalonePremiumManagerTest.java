@@ -109,6 +109,8 @@ class StandalonePremiumManagerTest {
         final AtomicReference<@Nullable FakeKeyExchange> modernExchange = new AtomicReference<>();
         boolean modern;
         boolean failRegister;
+        @Nullable UUID serverSessionUuid;
+        final AtomicReference<@Nullable String> serverSessionQuery = new AtomicReference<>();
 
         FakeLoginBridge() throws Exception {
             KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
@@ -177,6 +179,15 @@ class StandalonePremiumManagerTest {
         public void enableEncryption(Channel channel, SecretKey secretKey) {
             encryptionEnabled.set(true);
             installedSecret.set(secretKey);
+        }
+
+        @Override
+        public java.util.concurrent.@Nullable CompletableFuture<MojangSessionClient.HasJoinedResult> hasJoinedViaServer(
+                String username, String serverId, @Nullable String clientIp) {
+            if (serverSessionUuid == null) return null;
+            serverSessionQuery.set(username + "|" + serverId);
+            return java.util.concurrent.CompletableFuture.completedFuture(new MojangSessionClient.HasJoinedResult(
+                    MojangSessionClient.Status.VERIFIED, serverSessionUuid, username, null, null, 200));
         }
 
         @Override
@@ -440,6 +451,41 @@ class StandalonePremiumManagerTest {
             ch.finishAndReleaseAll();
         } finally {
             server.stop(0);
+        }
+    }
+
+    @Test
+    void verificationUsesTheServerSessionServiceWhenAvailable() throws Exception {
+        UUID mojangUuid = UUID.randomUUID();
+        try (Database db = new Database(DbConfig.memory())) {
+            Migrations.migrate(db);
+            AccountStore accounts = new AccountStore(db);
+            accounts.createAccount("viauser", "ViaUser", UUID.randomUUID(), null, "hash",
+                    HashAlgorithm.ARGON2ID, false, true, 1_000L, "127.0.0.1").join();
+            FakeLoginBridge bridge = new FakeLoginBridge();
+            bridge.serverSessionUuid = mojangUuid;
+            Settings settings = standaloneSettings(false);
+            // The plugin's own HTTP client must not be used (it would bypass translators such as ViaVersion)
+            StandalonePremiumManager mgr = new StandalonePremiumManager(
+                    new InlineScheduler(), Component::text, u -> false, () -> false,
+                    accounts, new AuditStore(db), ServerSecrets.generateEphemeral(),
+                    () -> settings, () -> false, bridge, new MojangSessionClient("http://127.0.0.1:1/unused"));
+            mgr.install();
+
+            EmbeddedChannel ch = new EmbeddedChannel();
+            installDummyPacketHandler(ch);
+            bridge.initCallback.get().accept(ch);
+            ch.writeInbound(new FakeHello("ViaUser", UUID.randomUUID()));
+            FakeEncryptionRequest req = awaitOutbound(ch, FakeEncryptionRequest.class);
+            KeyGenerator kg = KeyGenerator.getInstance("AES");
+            kg.init(128);
+            SecretKey aes = kg.generateKey();
+            String expected = MojangSessionClient.computeServerIdHash("", bridge.publicKeyEncoded(), aes.getEncoded());
+            ch.writeInbound(encryptKeyResponse(req.pubKey(), req.challenge(), aes));
+            FakeHello passed = awaitInbound(ch, FakeHello.class);
+            assertEquals(mojangUuid, passed.profileId());
+            assertEquals("ViaUser|" + expected, bridge.serverSessionQuery.get());
+            ch.finishAndReleaseAll();
         }
     }
 

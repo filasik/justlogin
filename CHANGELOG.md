@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.12] - 2026-12-11
+
+### Fixed
+- **Standalone `/premium` for newer clients joining through ViaVersion**: the Mojang `hasJoined` check now goes through the server's own session service (the one vanilla uses) instead of a separate HTTP client. ViaVersion hooks that service to substitute the server id of a client with a newer protocol (for example a 26.4 client on a 26.3 server), so with a direct HTTP call Mojang answered "no matching join" (HTTP 204) and the player was refused. If the session service cannot be found, the previous direct call is used as a fallback.
+
 ## [1.0.11] - 2026-12-11
 
 ### Changed
