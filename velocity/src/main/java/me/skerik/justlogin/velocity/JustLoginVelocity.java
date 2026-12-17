@@ -9,7 +9,7 @@ import com.velocitypowered.api.event.connection.LoginEvent;
 import com.velocitypowered.api.event.connection.PluginMessageEvent;
 import com.velocitypowered.api.event.connection.PreLoginEvent;
 import com.velocitypowered.api.event.player.GameProfileRequestEvent;
-import com.velocitypowered.api.event.player.ServerConnectedEvent;
+import com.velocitypowered.api.event.player.ServerPostConnectEvent;
 import com.velocitypowered.api.event.player.ServerPreConnectEvent;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.event.proxy.ProxyShutdownEvent;
@@ -356,16 +356,31 @@ public final class JustLoginVelocity {
         player.sendMessage(Component.text(cfg.authRequiredServerMessage()));
     }
 
+    /**
+     * Forwards the signed {@code justlogin:auth} token over the player's own backend connection.
+     *
+     * <p>Must run on {@link ServerPostConnectEvent}: during {@code ServerConnectedEvent} Velocity has not yet
+     * called {@code setConnectedServer}, and {@code RegisteredServer#sendPluginMessage} picks the first player
+     * whose current connection is that server. On an initial join that silently drops the token (returns
+     * false); with other players online it goes out over someone else's connection and Paper rejects the
+     * identity mismatch.
+     */
     @Subscribe
-    public void onServerConnected(ServerConnectedEvent event) {
+    public void onServerPostConnect(ServerPostConnectEvent event) {
         if (misconfigured || proxyAuth == null || signer == null) return;
         Player player = event.getPlayer();
+        Optional<ServerConnection> connection = player.getCurrentServer();
+        if (connection.isEmpty()) return;
+        ServerConnection conn = connection.get();
         byte[] signed = proxyAuth.signBackendMessageIfOnline(
                 signer, player.getUsername(), player.getUniqueId(),
-                event.getServer().getServerInfo().getName());
-        if (signed != null) {
+                conn.getServerInfo().getName());
+        if (signed == null) return;
+        if (conn.sendPluginMessage(CHANNEL, signed)) {
             authenticatedPlayers.add(player.getUniqueId());
-            event.getServer().sendPluginMessage(CHANNEL, signed);
+        } else {
+            logger.warn("Could not forward justlogin:auth to {} for {}",
+                    conn.getServerInfo().getName(), player.getUsername());
         }
     }
 
