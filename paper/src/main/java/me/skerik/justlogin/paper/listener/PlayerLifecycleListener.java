@@ -32,6 +32,7 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRegisterChannelEvent;
 
 /**
  * Handles early pre-login duplicate/misconfig rejection, Play-phase session initialization, timeouts, and cleanup.
@@ -263,10 +264,24 @@ public final class PlayerLifecycleListener implements Listener {
         scheduleAuthTimeout(ctx, player, session);
     }
 
+    /**
+     * Velocity/BungeeCord register {@code justlogin:auth} with the backend only after JoinGame, so a
+     * state change made during {@code PlayerJoinEvent} is parked until this point.
+     */
+    @EventHandler
+    public void onRegisterChannel(PlayerRegisterChannelEvent event) {
+        if (!ProxyTokenSigner.CHANNEL.equals(event.getChannel())) return;
+        Context ctx = plugin.context();
+        if (ctx != null) {
+            ctx.flushProxyState(event.getPlayer());
+        }
+    }
+
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         Context ctx = plugin.context();
         if (ctx != null) {
+            ctx.clearProxyState(event.getPlayer().getUniqueId());
             ctx.sessionManager().removePlayerSession(event.getPlayer().getUniqueId());
             ctx.captchaManager().clear(UsernameValidator.normalizeLower(event.getPlayer().getName()));
         }

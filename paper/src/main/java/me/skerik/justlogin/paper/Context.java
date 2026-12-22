@@ -28,6 +28,7 @@ import me.skerik.justlogin.editor.LocalHttpEditorServer;
 import me.skerik.justlogin.paper.auth.AuthSessionManager;
 import me.skerik.justlogin.paper.auth.CaptchaManager;
 import me.skerik.justlogin.paper.auth.PaperAuthCoordinator;
+import me.skerik.justlogin.paper.auth.ProxyStateOutbox;
 import me.skerik.justlogin.paper.command.HelpRenderer;
 import me.skerik.justlogin.paper.config.Messages;
 import me.skerik.justlogin.paper.config.Settings;
@@ -72,6 +73,7 @@ public final class Context {
     private final StandalonePremiumManager standalonePremium;
     private final MojangSkinClient skinClient;
     private final Map<UUID, Long> skinCooldownUntil = new ConcurrentHashMap<>();
+    private final ProxyStateOutbox proxyOutbox = new ProxyStateOutbox();
 
     private volatile Settings settings;
     private volatile @Nullable ProxyTokenSigner proxySigner;
@@ -185,11 +187,35 @@ public final class Context {
         return this.localEditorServer != null;
     }
 
+    /**
+     * Sends a signed state change to the proxy, or parks it in {@link ProxyStateOutbox} until the proxy has
+     * registered {@code justlogin:auth} on this connection (see {@link #flushProxyState(Player)}).
+     */
     public void notifyProxyState(Player player, ProxyTokenSigner.MessageType type, long accountId) {
         ProxyTokenSigner signer = this.proxySigner;
         if (signer == null || !settings.proxyEnabled() || proxyMisconfigured) return;
+        boolean registered = player.getListeningPluginChannels().contains(ProxyTokenSigner.CHANNEL);
+        ProxyStateOutbox.Notice notice = proxyOutbox.offer(player.getUniqueId(), type, accountId, registered);
+        if (notice != null) {
+            sendProxyState(signer, player, notice);
+        }
+    }
+
+    /** Sends the parked state change, if any, once the proxy has registered {@code justlogin:auth}. */
+    public void flushProxyState(Player player) {
+        ProxyTokenSigner signer = this.proxySigner;
+        ProxyStateOutbox.Notice notice = proxyOutbox.take(player.getUniqueId());
+        if (notice == null || signer == null || !settings.proxyEnabled() || proxyMisconfigured) return;
+        sendProxyState(signer, player, notice);
+    }
+
+    public void clearProxyState(UUID playerUuid) {
+        proxyOutbox.clear(playerUuid);
+    }
+
+    private void sendProxyState(ProxyTokenSigner signer, Player player, ProxyStateOutbox.Notice notice) {
         byte[] payload = signer.sign(
-                type, accountId, UsernameValidator.normalizeLower(player.getName()),
+                notice.type(), notice.accountId(), UsernameValidator.normalizeLower(player.getName()),
                 player.getUniqueId(), System.currentTimeMillis());
         player.sendPluginMessage(plugin, ProxyTokenSigner.CHANNEL, payload);
     }

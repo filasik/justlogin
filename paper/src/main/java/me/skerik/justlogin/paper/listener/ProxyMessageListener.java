@@ -91,11 +91,6 @@ public final class ProxyMessageListener implements PluginMessageListener {
     public void sendToProxy(Player player, ProxyTokenSigner.MessageType type, long accountId) {
         Context ctx = plugin.context();
         if (ctx == null) return;
-        ProxyTokenSigner signer = ctx.proxySigner();
-        if (signer == null || !ctx.settings().proxyEnabled()) return;
-        byte[] payload = signer.sign(
-                type, accountId, UsernameValidator.normalizeLower(player.getName()),
-                player.getUniqueId(), System.currentTimeMillis());
-        player.sendPluginMessage(ctx.plugin(), ProxyTokenSigner.CHANNEL, payload);
+        ctx.notifyProxyState(player, type, accountId);
     }
 }
