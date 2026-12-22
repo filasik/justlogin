@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.13] - 2026-12-22
+
+Proxy networks: update **both** the proxy jar (Velocity / BungeeCord) and the Paper jar on every backend. Thanks to @dawon for the report and the fix (#6, #7).
+
 ### Fixed
 - **Velocity: premium players not auto-logged-in on the backend**: the signed `justlogin:auth` token was sent in `ServerConnectedEvent` through the target *server* object. Velocity routes that through the first player whose current connection is that server, and the joining player's connection isn't set until after the event. As a result the token was dropped silently when the player was the first on the backend (they waited in `AWAITING_PROXY` until the timeout kick), or went out over another player's connection and Paper rejected it with "Rejected mismatched proxy token identity". The token is now sent in `ServerPostConnectEvent` over the player's own backend connection, and a failed send is logged as a warning. (Mojang-verified players are still marked authenticated on the proxy at login so they can skip `proxy.auth-servers`; a failed send only means the backend does not auto-login them.) BungeeCord was not affected.
 - **Proxy never learned that a cracked player had logged in** (with `proxy.auth-servers`, they stayed locked to the auth server): Paper drops a plugin message unless the connection has registered the channel, and Velocity/BungeeCord register `justlogin:auth` with the backend only after JoinGame, which is after `PlayerJoinEvent`. `BACKEND_AUTH_OK` sent at join time (Dialog login in the Configuration phase, resumed session, standalone premium) was therefore silently lost. Only a later chat `/login` got through. Backend-to-proxy state changes are now held until the proxy registers the channel (`PlayerRegisterChannelEvent`) and sent then. Only the latest state per player is kept, so a later `LOGOUT` replaces a pending `BACKEND_AUTH_OK`.

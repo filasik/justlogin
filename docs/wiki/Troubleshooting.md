@@ -27,7 +27,7 @@ Always start with the console: JustLogin prints **one clear line** for fatal pro
 | *"The authentication queue is busy"* | Hash queue full. Lower Argon2 cost or raise `password.hashing.max-queued` / `max-concurrent` if the CPU allows |
 | *"Maximum number of registered accounts from your IP address has been reached"* | `registration.max-accounts-per-ip` |
 | *"Authentication timed out"* | `login.timeout-seconds` |
-| Player is held / can't move after logging in on a network | Proxy and Paper `shared-secret` differ, or the backend never got `BACKEND_AUTH_OK`; check both consoles |
+| Player is held / can't move after logging in on a network | Proxy and Paper `shared-secret` differ, or the backend never got `BACKEND_AUTH_OK`; check both consoles. On JustLogin older than 1.0.13, update both the proxy jar and the Paper jar |
 
 ## Dialog / client issues
 
